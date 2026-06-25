@@ -2,6 +2,24 @@
     "data":
     [
         {
+            "title":"Learning to Doubt: Heteroscedastic Aleatoric Uncertainty",
+            "date":"2026-06-01",
+            "type":"Interactive demo",
+            "people":"Maximilien Nowak",
+            "image":"wombat.png",
+            "abstract":"Demo on how to learn noise of a dataset to get a spatial aleatoric uncertainty.",
+            "isPaper":false,
+            "paperLink":"",
+            "gotCode":false,
+            "codeLink":"",
+            "gotDemo":true,
+            "demoLink":"https://colab.research.google.com/drive/1O0i9wopve0zWa5csqNIhx70YLk2HDnZm?usp=sharing",
+            "gotWebpage":true,
+            "pageLink":"blog/uncertainty-beta-nll.md.html",
+            "gotDataset":false,
+            "dataLink":""
+        },
+        {
             "title":"Free Mini-Batch Gradients from Mipmap Reduction for neural network training",
             "date":"2026-05-07",
             "type":"Blog post",
