@@ -1,0 +1,34 @@
+[
+ {
+  "name": "flame",
+  "dir": "scenes/flame/",
+  "thumb": "scenes/flame/thumb.jpg",
+  "primitives": 311101,
+  "frames": 300,
+  "bytes": 23327121
+ },
+ {
+  "name": "dog",
+  "dir": "scenes/dog/",
+  "thumb": "scenes/dog/thumb.jpg",
+  "primitives": 746673,
+  "frames": 300,
+  "bytes": 54678038
+ },
+ {
+  "name": "glenn",
+  "dir": "scenes/glenn/",
+  "thumb": "scenes/glenn/thumb.jpg",
+  "primitives": 745382,
+  "frames": 300,
+  "bytes": 55066761
+ },
+ {
+  "name": "cello",
+  "dir": "scenes/cello/",
+  "thumb": "scenes/cello/thumb.jpg",
+  "primitives": 55693,
+  "frames": 300,
+  "bytes": 4492316
+ }
+]
