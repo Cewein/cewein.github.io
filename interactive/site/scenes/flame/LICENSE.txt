@@ -1,0 +1,5 @@
+# Neural 3D Video dataset: licence of this scene
+
+This scene is derived from the "flame_steak" sequence of the Neural 3D Video dataset (Li et al., "Neural 3D Video Synthesis from Multi-View Video", CVPR 2022; https://github.com/facebookresearch/Neural_3D_Video). The dataset is licensed under the Creative Commons Attribution-NonCommercial 4.0 International licence (CC BY-NC 4.0): https://creativecommons.org/licenses/by-nc/4.0/
+
+**Changes.** It contains none of the original videos. It is a 4D Gaussian surfel model fitted to 300 frames of flame_steak at half resolution. For the web it is pruned to the surfels the cameras see and quantised. It is provided as is, without warranties of any kind (Section 5 of the licence), and for non-commercial use only.

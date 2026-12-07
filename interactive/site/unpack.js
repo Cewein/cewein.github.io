@@ -2,9 +2,9 @@
 //
 // A packed scene arrives as a stream cut into pieces, each the pixels of a PNG,
 // holding each field of every primitive quantised and laid out a byte plane at
-// a time (see the layout notes in pack.py).  This turns it back into the float32 buffers
-// export.py writes -- geometry, SH, texels, flat-top radii -- so nothing after
-// the download knows which of the two exporters a scene came from.
+// a time (see the layout notes in pack.py).  This turns it back into the buffers
+// export.py writes -- geometry, SH, texels, flat-top radii, level intervals -- so
+// nothing after the download knows which of the two exporters a scene came from.
 //
 // The header in meta.json says, for each section, which field it is and how its
 // codes map to numbers.  Every codec but the exact one is a table lookup: the
@@ -80,7 +80,7 @@ function place(bytes, s, n, dst, stride, at) {
   }
 }
 
-/** The unzipped stream `bytes` as the viewer's buffers: { geom, sh, tex, radius },
+/** The unzipped stream `bytes` as the viewer's buffers: { geom, sh, tex, radius, levels },
  *  each an ArrayBuffer laid out as export.py's file of the same name, or null. */
 export function unpack(meta, bytes) {
   const n = meta.numPrimitives, shFloats = meta.numSh * 3;
@@ -89,6 +89,8 @@ export function unpack(meta, bytes) {
   const cells = t ? t.resolution * t.resolution : 0, channels = t ? t.channels : 0;
   const tex = t ? new Float32Array(n * cells * channels) : null;
   const radius = meta.flatTop ? new Float32Array(n) : null;
+  // A model with levels: each row's (lo, hi), exact, then packed as levels.bin packs it.
+  const interval = meta.levels ? new Float32Array(n * 2) : null;
 
   const run = (start, count, step = 1) => Array.from({ length: count }, (_, i) => start + i * step);
   // field -> [buffer, floats per primitive there, where each component lands].
@@ -104,6 +106,7 @@ export function unpack(meta, bytes) {
     sh0: [sh, shFloats, [0, 1, 2]],
     shN: [sh, shFloats, run(3, shFloats - 3)],
     radius: [radius, 1, [0]],
+    levels: [interval, 2, [0, 1]],
     // Texels are channels innermost with alpha last, as the kernel reads them.
     texRgb: [tex, cells * channels, run(0, cells * 3).map((j) => ((j / 3) | 0) * channels + j % 3)],
     texAlpha: [tex, cells * channels, run(channels - 1, cells, channels)],
@@ -121,7 +124,14 @@ export function unpack(meta, bytes) {
     geom[o] /= len; geom[o + 1] /= len; geom[o + 2] /= len; geom[o + 3] /= len;
   }
 
-  return { geom: geom.buffer, sh: sh.buffer, tex: tex && tex.buffer, radius: radius && radius.buffer };
+  let levels = null;
+  if (interval) {
+    const words = new Uint32Array(n);
+    for (let i = 0; i < n; i++) words[i] = (interval[2 * i] | (interval[2 * i + 1] << 16)) >>> 0;
+    levels = words.buffer;
+  }
+
+  return { geom: geom.buffer, sh: sh.buffer, tex: tex && tex.buffer, radius: radius && radius.buffer, levels };
 }
 
 /** The pixels of one of pack.py's PNG pieces, which are a piece of the stream.

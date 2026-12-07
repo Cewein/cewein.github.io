@@ -1,34 +1,44 @@
 [
  {
-  "name": "flame",
-  "dir": "scenes/flame/",
-  "thumb": "scenes/flame/thumb.jpg",
-  "primitives": 311101,
-  "frames": 300,
-  "bytes": 23327121
- },
- {
   "name": "dog",
   "dir": "scenes/dog/",
   "thumb": "scenes/dog/thumb.jpg",
-  "primitives": 746673,
+  "primitives": 470761,
   "frames": 300,
-  "bytes": 54678038
+  "bytes": 33403738,
+  "note": "SelfCap corgi \u00b7 trained at 1M surfels",
+  "credit": "SelfCap dataset, Copyright 2024-2025 3D Vision Group at the State Key Lab of CAD&CG, Zhejiang University. All Rights Reserved.",
+  "creditLink": "scenes/dog/LICENSE.txt"
  },
  {
   "name": "glenn",
   "dir": "scenes/glenn/",
   "thumb": "scenes/glenn/thumb.jpg",
-  "primitives": 745382,
+  "primitives": 482641,
   "frames": 300,
-  "bytes": 55066761
+  "bytes": 33370010,
+  "note": "9-camera rig \u00b7 trained at 1M surfels"
  },
  {
-  "name": "cello",
-  "dir": "scenes/cello/",
-  "thumb": "scenes/cello/thumb.jpg",
-  "primitives": 55693,
+  "name": "alab_stool",
+  "dir": "scenes/alab_stool/",
+  "thumb": "scenes/alab_stool/thumb.jpg",
+  "primitives": 691486,
+  "frames": 27,
+  "bytes": 45741048,
+  "note": "Netflix Animation Studios ALab, stool shot \u00b7 trained at 1M surfels",
+  "credit": "Netflix Animation Studios ALab Copyright 2025 Netflix, Inc. All rights reserved.",
+  "creditLink": "scenes/alab_stool/LICENSE.txt"
+ },
+ {
+  "name": "flame",
+  "dir": "scenes/flame/",
+  "thumb": "scenes/flame/thumb.jpg",
+  "primitives": 218296,
   "frames": 300,
-  "bytes": 4492316
+  "bytes": 15940898,
+  "note": "N3DV flame steak \u00b7 trained at 300k surfels",
+  "credit": "Neural 3D Video dataset (Li et al., CVPR 2022), CC BY-NC 4.0; changed: a model trained on its flame steak clip.",
+  "creditLink": "scenes/flame/LICENSE.txt"
  }
 ]

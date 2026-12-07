@@ -17,6 +17,10 @@ struct Uniforms_std140_0
     @align(16) range_0 : vec4<f32>,
     @align(16) cull_0 : vec4<f32>,
     @align(16) tex_0 : vec4<f32>,
+    @align(16) tex2_0 : vec4<f32>,
+    @align(16) inst_0 : vec4<u32>,
+    @align(16) fade_0 : vec4<f32>,
+    @align(16) sortp_0 : vec4<u32>,
 };
 
 @binding(0) @group(0) var<uniform> U_0 : Uniforms_std140_0;
@@ -105,19 +109,26 @@ fn texNone_0() -> TexSample_0
     return t_1;
 }
 
-fn texture_tap_index_0( base_0 : i32,  res_0 : vec2<i32>,  i0_1 : vec2<i32>,  k_0 : i32,  channels_1 : i32) -> i32
+fn tex_coord_0( s_0 : vec2<f32>,  scale_1 : vec2<f32>,  res_0 : vec2<i32>,  slope_0 : ptr<function, vec2<f32>>) -> vec2<f32>
 {
-    var ij_0 : vec2<i32> = clamp(i0_1 + vec2<i32>((k_0 & (i32(1))), (k_0 >> (u32(1)))), vec2<i32>(i32(0), i32(0)), res_0 - vec2<i32>(i32(1), i32(1)));
-    return base_0 + (ij_0.y * res_0.x + ij_0.x) * channels_1;
+    (*slope_0) = scale_1;
+    var _S4 : vec2<f32> = vec2<f32>(0.5f);
+    return s_0 * scale_1 + _S4 * vec2<f32>(res_0) - _S4;
 }
 
-fn sample_texture_alpha_at_0( base_1 : i32,  res_1 : vec2<i32>,  scale_1 : vec2<f32>,  s_0 : vec2<f32>,  channels_2 : i32,  border_0 : i32) -> TexSample_0
+fn texture_tap_index_0( base_0 : i32,  res_1 : vec2<i32>,  i0_1 : vec2<i32>,  k_0 : i32,  channels_1 : i32) -> i32
+{
+    var ij_0 : vec2<i32> = clamp(i0_1 + vec2<i32>((k_0 & (i32(1))), (k_0 >> (u32(1)))), vec2<i32>(i32(0), i32(0)), res_1 - vec2<i32>(i32(1), i32(1)));
+    return base_0 + (ij_0.y * res_1.x + ij_0.x) * channels_1;
+}
+
+fn sample_texture_alpha_at_0( base_1 : i32,  res_2 : vec2<i32>,  scale_2 : vec2<f32>,  s_1 : vec2<f32>,  channels_2 : i32,  border_0 : i32) -> TexSample_0
 {
     var t_2 : TexSample_0 = texNone_0();
-    t_2.scale_0 = scale_1;
-    var _S4 : vec2<f32> = vec2<f32>(res_1);
-    var _S5 : vec2<f32> = vec2<f32>(0.5f);
-    var uv_0 : vec2<f32> = clamp(s_0 * scale_1 + _S5 * _S4 - _S5, vec2<f32>(-2.0f), _S4 + vec2<f32>(1.0f));
+    var slope_1 : vec2<f32>;
+    var _S5 : vec2<f32> = tex_coord_0(s_1, scale_2, res_2, &(slope_1));
+    var uv_0 : vec2<f32> = clamp(_S5, vec2<f32>(-2.0f), vec2<f32>(res_2) + vec2<f32>(1.0f));
+    t_2.scale_0 = slope_1;
     var f_0 : vec2<f32> = floor(uv_0);
     var _S6 : vec2<f32> = uv_0 - f_0;
     t_2.fractPos_0 = _S6;
@@ -148,7 +159,7 @@ fn sample_texture_alpha_at_0( base_1 : i32,  res_1 : vec2<i32>,  scale_1 : vec2<
     }
     if(inside_0)
     {
-        inside_0 = _S12 < (res_1.x);
+        inside_0 = _S12 < (res_2.x);
     }
     else
     {
@@ -156,14 +167,14 @@ fn sample_texture_alpha_at_0( base_1 : i32,  res_1 : vec2<i32>,  scale_1 : vec2<
     }
     if(inside_0)
     {
-        inside_0 = (_S7.y) < (res_1.y);
+        inside_0 = (_S7.y) < (res_2.y);
     }
     else
     {
         inside_0 = false;
     }
     var w_0 : f32 = _S9 * _S11;
-    var idx_2 : i32 = texture_tap_index_0(base_1, res_1, _S7, i32(0), channels_2);
+    var idx_2 : i32 = texture_tap_index_0(base_1, res_2, _S7, i32(0), channels_2);
     t_2.tap_0[i32(0)].idx_0 = idx_2;
     if(inside_0)
     {
@@ -207,7 +218,7 @@ fn sample_texture_alpha_at_0( base_1 : i32,  res_1 : vec2<i32>,  scale_1 : vec2<
     }
     if(inside_0)
     {
-        inside_0 = _S14 < (res_1.x);
+        inside_0 = _S14 < (res_2.x);
     }
     else
     {
@@ -215,14 +226,14 @@ fn sample_texture_alpha_at_0( base_1 : i32,  res_1 : vec2<i32>,  scale_1 : vec2<
     }
     if(inside_0)
     {
-        inside_0 = (ij_1.y) < (res_1.y);
+        inside_0 = (ij_1.y) < (res_2.y);
     }
     else
     {
         inside_0 = false;
     }
     var w_1 : f32 = _S8 * _S11;
-    var idx_3 : i32 = texture_tap_index_0(base_1, res_1, _S7, i32(1), channels_2);
+    var idx_3 : i32 = texture_tap_index_0(base_1, res_2, _S7, i32(1), channels_2);
     t_2.tap_0[i32(1)].idx_0 = idx_3;
     if(inside_0)
     {
@@ -262,7 +273,7 @@ fn sample_texture_alpha_at_0( base_1 : i32,  res_1 : vec2<i32>,  scale_1 : vec2<
     }
     if(inside_0)
     {
-        inside_0 = _S17 < (res_1.x);
+        inside_0 = _S17 < (res_2.x);
     }
     else
     {
@@ -270,14 +281,14 @@ fn sample_texture_alpha_at_0( base_1 : i32,  res_1 : vec2<i32>,  scale_1 : vec2<
     }
     if(inside_0)
     {
-        inside_0 = (ij_2.y) < (res_1.y);
+        inside_0 = (ij_2.y) < (res_2.y);
     }
     else
     {
         inside_0 = false;
     }
     var w_2 : f32 = _S9 * _S10;
-    var idx_4 : i32 = texture_tap_index_0(base_1, res_1, _S7, i32(2), channels_2);
+    var idx_4 : i32 = texture_tap_index_0(base_1, res_2, _S7, i32(2), channels_2);
     t_2.tap_0[i32(2)].idx_0 = idx_4;
     if(inside_0)
     {
@@ -316,7 +327,7 @@ fn sample_texture_alpha_at_0( base_1 : i32,  res_1 : vec2<i32>,  scale_1 : vec2<
     }
     if(inside_0)
     {
-        inside_0 = _S19 < (res_1.x);
+        inside_0 = _S19 < (res_2.x);
     }
     else
     {
@@ -324,14 +335,14 @@ fn sample_texture_alpha_at_0( base_1 : i32,  res_1 : vec2<i32>,  scale_1 : vec2<
     }
     if(inside_0)
     {
-        inside_0 = (ij_3.y) < (res_1.y);
+        inside_0 = (ij_3.y) < (res_2.y);
     }
     else
     {
         inside_0 = false;
     }
     var w_3 : f32 = _S8 * _S10;
-    var idx_5 : i32 = texture_tap_index_0(base_1, res_1, _S7, i32(3), channels_2);
+    var idx_5 : i32 = texture_tap_index_0(base_1, res_2, _S7, i32(3), channels_2);
     t_2.tap_0[i32(3)].idx_0 = idx_5;
     if(inside_0)
     {
@@ -369,13 +380,18 @@ fn sample_texture_alpha_at_0( base_1 : i32,  res_1 : vec2<i32>,  scale_1 : vec2<
     return t_2;
 }
 
+fn fast_div_0( a_3 : f32,  b_0 : f32) -> f32
+{
+    return a_3 / b_0;
+}
+
 struct Hit_0
 {
      ok_0 : bool,
      planar_0 : bool,
      G_0 : f32,
      z_0 : f32,
-     s_1 : vec2<f32>,
+     s_2 : vec2<f32>,
      d_0 : vec2<f32>,
      k_1 : vec3<f32>,
      l_0 : vec3<f32>,
@@ -399,15 +415,15 @@ fn intersect_planes_0( d_1 : vec2<f32>,  rho2d_0 : f32,  Tu_0 : vec3<f32>,  Tv_0
     {
         return h_0;
     }
-    var _S24 : vec2<f32> = vec2<f32>(h_0.p_0.x / h_0.p_0.z, h_0.p_0.y / h_0.p_0.z);
-    h_0.s_1 = _S24;
+    var _S24 : vec2<f32> = vec2<f32>(fast_div_0(h_0.p_0.x, h_0.p_0.z), fast_div_0(h_0.p_0.y, h_0.p_0.z));
+    h_0.s_2 = _S24;
     var rho3d_0 : f32 = dot(_S24, _S24);
     var _S25 : bool = rho3d_0 <= rho2d_0;
     h_0.planar_0 = _S25;
     var _S26 : f32;
     if(_S25)
     {
-        _S26 = h_0.s_1.x * h_0.Tw_0.x + h_0.s_1.y * h_0.Tw_0.y + h_0.Tw_0.z;
+        _S26 = h_0.s_2.x * h_0.Tw_0.x + h_0.s_2.y * h_0.Tw_0.y + h_0.Tw_0.z;
     }
     else
     {
@@ -423,6 +439,239 @@ fn intersect_planes_0( d_1 : vec2<f32>,  rho2d_0 : f32,  Tu_0 : vec3<f32>,  Tv_0
     return h_0;
 }
 
+fn tex_coord_1( s_3 : vec2<f32>,  scale_3 : vec2<f32>,  res_3 : vec2<i32>,  slope_2 : ptr<function, vec2<f32>>) -> vec2<f32>
+{
+    (*slope_2) = scale_3;
+    var _S27 : vec2<f32> = vec2<f32>(0.5f);
+    return s_3 * scale_3 + _S27 * vec2<f32>(res_3) - _S27;
+}
+
+fn turbo_0( v_0 : f32) -> vec3<f32>
+{
+    var x_0 : f32 = clamp(v_0, 0.0f, 1.0f);
+    var _S28 : f32 = x_0 * x_0;
+    var _S29 : f32 = _S28 * x_0;
+    var v4_0 : vec4<f32> = vec4<f32>(1.0f, x_0, _S28, _S29);
+    var v2_0 : vec2<f32> = vec2<f32>(_S28, _S29) * vec2<f32>(_S28);
+    return clamp(vec3<f32>(dot(v4_0, vec4<f32>(0.13572138547897339f, 4.61539268493652344f, -42.6603240966796875f, 132.1310882568359375f)) + dot(v2_0, vec2<f32>(-152.9423980712890625f, 59.28638076782226562f)), dot(v4_0, vec4<f32>(0.09140261262655258f, 2.19418835639953613f, 4.84296655654907227f, -14.18503379821777344f)) + dot(v2_0, vec2<f32>(4.2772984504699707f, 2.82956600189208984f)), dot(v4_0, vec4<f32>(0.10667330026626587f, 12.64194583892822266f, -60.5820465087890625f, 110.36277008056640625f)) + dot(v2_0, vec2<f32>(-89.903106689453125f, 27.34824943542480469f))), vec3<f32>(0.0f), vec3<f32>(1.0f));
+}
+
+fn shade_0( tu4_0 : vec4<f32>,  tv4_0 : vec4<f32>,  tw4_0 : vec4<f32>,  base_2 : vec3<f32>,  center_0 : vec2<f32>,  gid_0 : u32,  centreDepth_0 : f32,  pixf_1 : vec2<f32>,  rgba_0 : ptr<function, vec4<f32>>,  depth_0 : ptr<function, f32>) -> bool
+{
+    var d_2 : vec2<f32> = center_0 - pixf_1;
+    var rho2d_1 : f32 = tv4_0.w * dot(d_2, d_2);
+    var opacity_0 : f32 = tu4_0.w;
+    var mode_0 : i32 = i32(U_0.display_0.x);
+    (*rgba_0) = vec4<f32>(0.0f);
+    (*depth_0) = centreDepth_0;
+    var color_0 : vec3<f32>;
+    var alpha_0 : f32;
+    if((tw4_0.w) > 0.5f)
+    {
+        var h_1 : Hit_0 = intersect_planes_0(d_2, rho2d_1, tu4_0.xyz, tv4_0.xyz, tw4_0.xyz, pixf_1, U_0.cull_0.y);
+        if(!h_1.ok_0)
+        {
+            return false;
+        }
+        (*depth_0) = h_1.z_0;
+        var oG_0 : f32 = opacity_0 * h_1.G_0;
+        if(oG_0 < 0.00784313771873713f)
+        {
+            return false;
+        }
+        var textured_0 : bool = (U_0.tex_0.x) > 0.0f;
+        var t_3 : TexSample_0 = texNone_0();
+        var shaded_0 : bool;
+        if((U_0.tex2_0.z) > 0.5f)
+        {
+            shaded_0 = !h_1.planar_0;
+        }
+        else
+        {
+            shaded_0 = false;
+        }
+        var s_tex_0 : vec2<f32>;
+        if(shaded_0)
+        {
+            s_tex_0 = vec2<f32>(0.0f);
+        }
+        else
+        {
+            s_tex_0 = h_1.s_2;
+        }
+        if(textured_0)
+        {
+            var channels_3 : i32 = i32(U_0.tex_0.x);
+            var res_4 : i32 = i32(U_0.tex_0.y);
+            t_3 = sample_texture_alpha_at_0(i32(gid_0) * res_4 * res_4 * channels_3, vec2<i32>(res_4), vec2<f32>(U_0.tex_0.z), s_tex_0, channels_3, i32(U_0.tex_0.w));
+        }
+        var _S30 : f32 = min(0.99000000953674316f, oG_0 * t_3.a_1);
+        if(_S30 < 0.00784313771873713f)
+        {
+            return false;
+        }
+        if(mode_0 == i32(0))
+        {
+            shaded_0 = true;
+        }
+        else
+        {
+            shaded_0 = mode_0 == i32(8);
+        }
+        var inside_1 : bool;
+        if(textured_0)
+        {
+            if(shaded_0)
+            {
+                inside_1 = true;
+            }
+            else
+            {
+                inside_1 = mode_0 == i32(9);
+            }
+        }
+        else
+        {
+            inside_1 = false;
+        }
+        if(inside_1)
+        {
+            sample_texture_rgb_0(&(t_3), i32(U_0.tex_0.x));
+        }
+        if(textured_0)
+        {
+        }
+        else
+        {
+            shaded_0 = false;
+        }
+        if(shaded_0)
+        {
+            if((U_0.tex2_0.x) > 0.5f)
+            {
+                color_0 = base_2 * exp(t_3.rgb_1);
+            }
+            else
+            {
+                if((U_0.tex2_0.y) > 0.5f)
+                {
+                    color_0 = max(base_2 + t_3.rgb_1, vec3<f32>(0.0f));
+                }
+                else
+                {
+                    color_0 = base_2 + t_3.rgb_1;
+                }
+            }
+        }
+        else
+        {
+            color_0 = base_2;
+        }
+        if(textured_0)
+        {
+            shaded_0 = mode_0 == i32(8);
+        }
+        else
+        {
+            shaded_0 = false;
+        }
+        if(shaded_0)
+        {
+            var res_5 : i32 = i32(U_0.tex_0.y);
+            var slope_3 : vec2<f32>;
+            var tc_0 : vec2<f32> = tex_coord_1(s_tex_0, vec2<f32>(U_0.tex_0.z), vec2<i32>(res_5), &(slope_3));
+            var _S31 : vec2<f32> = tc_0 + vec2<f32>(0.5f);
+            var u_0 : vec2<f32> = fract(_S31);
+            var edge_0 : vec2<f32> = min(u_0, vec2<f32>(1.0f) - u_0);
+            if((all((tc_0 >= vec2<f32>(-0.5f)))))
+            {
+                inside_1 = (all((tc_0 <= vec2<f32>((f32(res_5) - 0.5f)))));
+            }
+            else
+            {
+                inside_1 = false;
+            }
+            var _S32 : vec2<i32> = vec2<i32>(floor(_S31));
+            if(!inside_1)
+            {
+                color_0 = color_0 * vec3<f32>(0.55000001192092896f);
+            }
+            else
+            {
+                if((min(edge_0.x, edge_0.y)) < 0.07000000029802322f)
+                {
+                    color_0 = color_0 * vec3<f32>(0.15000000596046448f);
+                }
+                else
+                {
+                    if((((_S32.x + _S32.y) & (i32(1)))) != i32(0))
+                    {
+                        color_0 = color_0 * vec3<f32>(0.72000002861022949f);
+                    }
+                }
+            }
+        }
+        if(textured_0)
+        {
+            shaded_0 = mode_0 == i32(9);
+        }
+        else
+        {
+            shaded_0 = false;
+        }
+        if(shaded_0)
+        {
+            var channels_4 : i32 = i32(U_0.tex_0.x);
+            var cells_0 : i32 = i32(U_0.tex_0.y) * i32(U_0.tex_0.y);
+            var _S33 : vec3<f32> = vec3<f32>(0.0f);
+            var meanTex_0 : vec3<f32>;
+            if(channels_4 >= i32(3))
+            {
+                var _S34 : i32 = i32(gid_0) * cells_0 * channels_4;
+                var k_2 : i32 = i32(0);
+                meanTex_0 = _S33;
+                for(;;)
+                {
+                    if(k_2 < cells_0)
+                    {
+                    }
+                    else
+                    {
+                        break;
+                    }
+                    var at_0 : i32 = _S34 + k_2 * channels_4;
+                    var meanTex_1 : vec3<f32> = meanTex_0 + vec3<f32>(texbuf_0[at_0], texbuf_0[at_0 + i32(1)], texbuf_0[at_0 + i32(2)]);
+                    k_2 = k_2 + i32(1);
+                    meanTex_0 = meanTex_1;
+                }
+                meanTex_0 = meanTex_0 / vec3<f32>(f32(cells_0));
+            }
+            else
+            {
+                meanTex_0 = _S33;
+            }
+            color_0 = turbo_0(length(t_3.rgb_1 - meanTex_0) / 1.25f);
+        }
+        if(mode_0 == i32(7))
+        {
+            color_0 = vec3<f32>(h_1.z_0, 0.0f, 0.0f);
+        }
+        alpha_0 = _S30;
+    }
+    else
+    {
+        var _S35 : f32 = min(0.99000000953674316f, opacity_0 * exp(-0.5f * rho2d_1));
+        if(_S35 < 0.00784313771873713f)
+        {
+            return false;
+        }
+        alpha_0 = _S35;
+        color_0 = base_2;
+    }
+    (*rgba_0) = vec4<f32>(color_0, alpha_0);
+    return true;
+}
+
 struct pixelOutput_0
 {
     @location(0) output_0 : vec4<f32>,
@@ -433,80 +682,21 @@ struct pixelInput_0
     @interpolate(flat) @location(0) tu_0 : vec4<f32>,
     @interpolate(flat) @location(1) tv_0 : vec4<f32>,
     @interpolate(flat) @location(2) tw_0 : vec4<f32>,
-    @interpolate(flat) @location(3) color_0 : vec3<f32>,
-    @interpolate(flat) @location(4) center_0 : vec2<f32>,
-    @interpolate(flat) @location(5) gid_0 : u32,
+    @interpolate(flat) @location(3) color_1 : vec3<f32>,
+    @interpolate(flat) @location(4) center_1 : vec2<f32>,
+    @interpolate(flat) @location(5) gid_1 : u32,
 };
 
 @fragment
-fn fs( _S27 : pixelInput_0, @builtin(position) pos_0 : vec4<f32>) -> pixelOutput_0
+fn fs( _S36 : pixelInput_0, @builtin(position) pos_0 : vec4<f32>) -> pixelOutput_0
 {
-    var pixf_1 : vec2<f32> = pos_0.xy;
-    var d_2 : vec2<f32> = _S27.center_0 - pixf_1;
-    var rho2d_1 : f32 = _S27.tv_0.w * dot(d_2, d_2);
-    var opacity_0 : f32 = _S27.tu_0.w;
-    var mode_0 : i32 = i32(U_0.display_0.x);
-    var color_1 : vec3<f32>;
-    var alpha_0 : f32;
-    if((_S27.tw_0.w) > 0.5f)
+    var c_0 : vec4<f32>;
+    var z_1 : f32;
+    var _S37 : bool = shade_0(_S36.tu_0, _S36.tv_0, _S36.tw_0, _S36.color_1, _S36.center_1, _S36.gid_1, 0.0f, pos_0.xy, &(c_0), &(z_1));
+    if(!_S37)
     {
-        var h_1 : Hit_0 = intersect_planes_0(d_2, rho2d_1, _S27.tu_0.xyz, _S27.tv_0.xyz, _S27.tw_0.xyz, pixf_1, U_0.cull_0.y);
-        if(!h_1.ok_0)
-        {
-            discard;
-        }
-        var oG_0 : f32 = opacity_0 * h_1.G_0;
-        if(oG_0 < 0.00392156885936856f)
-        {
-            discard;
-        }
-        var textured_0 : bool = (U_0.tex_0.x) > 0.0f;
-        var t_3 : TexSample_0 = texNone_0();
-        if(textured_0)
-        {
-            var channels_3 : i32 = i32(U_0.tex_0.x);
-            var res_2 : i32 = i32(U_0.tex_0.y);
-            t_3 = sample_texture_alpha_at_0(i32(_S27.gid_0) * res_2 * res_2 * channels_3, vec2<i32>(res_2), vec2<f32>(U_0.tex_0.z), h_1.s_1, channels_3, i32(U_0.tex_0.w));
-        }
-        var _S28 : f32 = min(0.99000000953674316f, oG_0 * t_3.a_1);
-        if(_S28 < 0.00392156885936856f)
-        {
-            discard;
-        }
-        var _S29 : bool;
-        if(textured_0)
-        {
-            _S29 = mode_0 == i32(0);
-        }
-        else
-        {
-            _S29 = false;
-        }
-        if(_S29)
-        {
-            sample_texture_rgb_0(&(t_3), i32(U_0.tex_0.x));
-            color_1 = _S27.color_0 + t_3.rgb_1;
-        }
-        else
-        {
-            color_1 = _S27.color_0;
-        }
-        if(mode_0 == i32(7))
-        {
-            color_1 = vec3<f32>(h_1.z_0, 0.0f, 0.0f);
-        }
-        alpha_0 = _S28;
+        discard;
     }
-    else
-    {
-        var _S30 : f32 = min(0.99000000953674316f, opacity_0 * exp(-0.5f * rho2d_1));
-        if(_S30 < 0.00392156885936856f)
-        {
-            discard;
-        }
-        alpha_0 = _S30;
-        color_1 = _S27.color_0;
-    }
-    var _S31 : pixelOutput_0 = pixelOutput_0( vec4<f32>(color_1 * vec3<f32>(alpha_0), alpha_0) );
-    return _S31;
+    var _S38 : pixelOutput_0 = pixelOutput_0( vec4<f32>(c_0.xyz * vec3<f32>(c_0.w), c_0.w) );
+    return _S38;
 }

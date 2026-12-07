@@ -4,10 +4,10 @@
 // projects every primitive and culls what cannot contribute, sort.wgsl compacts
 // the survivors and radix-sorts them front to back, and one indirect instanced
 // draw splats them.  The CPU only writes a uniform buffer and reads a few
-// statistics back, asynchronously.  The splat shaders are not written here or
-// in WGSL at all: splat.*.wgsl is generated from splat.slang, which shares its
-// surfel maths with the Slang trainer (see build_shaders.py), inspection modes
-// included -- those only change what colour a primitive contributes.
+// statistics back, asynchronously.  The splat shaders are written in Slang:
+// splat.*.wgsl is generated from splat.slang, which shares its surfel maths
+// with the Slang trainer (see build_shaders.py), inspection modes included;
+// those only change what colour a primitive contributes.
 // overlay.wgsl composites the backdrop under the accumulated splats and draws
 // the capture-rig gizmos over them.
 //
@@ -52,16 +52,26 @@ function projection(fx, fy, cx, cy, w, h, zn, zf) {
 }
 
 // -------------------------------------------------------------- display modes
-// Index is the value splat.slang switches on; keep the two in step.
+// `value` is what splat.slang switches on; keep the two in step. `needs` greys a
+// mode out for a scene that has nothing to show in it; `cats` labels the two ends
+// of a two-colour legend.
 const MODES = [
-  { label: "colour" },
-  { label: "depth", ramp: "turbo", legend: "camera depth" },
-  { label: "coverage", ramp: "grey", legend: "accumulated alpha" },
-  { label: "birth time", ramp: "turbo", legend: "primitive centre t" },
-  { label: "speed", ramp: "turbo", legend: "velocity magnitude" },
-  { label: "lifetime", ramp: "turbo", legend: "primitive duration" },
-  { label: "normal" },                                   // camera-space normal as rgb
+  { value: 0, label: "colour" },
+  { value: 1, label: "depth", ramp: "turbo", legend: "camera depth" },
+  { value: 2, label: "coverage", ramp: "grey", legend: "accumulated alpha" },
+  { value: 3, label: "birth time", ramp: "turbo", legend: "primitive centre t" },
+  { value: 4, label: "speed", ramp: "turbo", legend: "velocity magnitude" },
+  { value: 5, label: "lifetime", ramp: "turbo", legend: "primitive duration" },
+  { value: 6, label: "normal" },                                   // camera-space normal as rgb
+  // The method made visible (see splat.slang).
+  { value: 8, label: "texel grid", needs: "texture" },
+  { value: 9, label: "texel detail", ramp: "turbo", legend: "texel colour vs its surfel's mean (log-gain)",
+    needs: "texture" },
+  { value: 10, label: "static / moving", ramp: "cats", cats: ["static", "moving"] },
+  { value: 11, label: "merged at level", ramp: "turbo", legend: "level a surfel was merged at (grey: never merged)",
+    needs: "levels" },
 ];
+const modeOf = (value) => MODES.find((m) => m.value === value) || MODES[0];
 
 // Off the menu: splats contribute their camera depth, for the double-click pick.
 const MODE_PICK = 7;
@@ -101,6 +111,19 @@ function axisSegments(out, origin, size) {
 const PRE_WG = 256;          // preprocess / compaction workgroup
 const SORT_BLOCK = 2048;     // keys per radix block
 const SORT_PASSES = 6;       // 4-bit digits covering the 24-bit depth keys
+const RASTER_SORT_PASSES = 8;   // the compute raster's 32-bit tile-major keys
+const RASTER_TILE = 16;         // the trainer's tile (gs_raster.slang TILE_SIZE)
+
+/** Uniforms.sortp of the compute raster for a w x h frame: tiles across, the near plane's float bits, and the shift and
+ *  bits of the depth code left beside the tile index in a 32-bit key (splat.slang tile_key; codes past 1e4 x the near
+ *  plane all sort last). */
+function rasterParams(w, h, near) {
+  const tilesX = Math.ceil(w / RASTER_TILE), tiles = tilesX * Math.ceil(h / RASTER_TILE);
+  const bits = 32 - Math.max(1, Math.ceil(Math.log2(tiles)));
+  const f = new Float32Array([near, near * 1e4]), u = new Uint32Array(f.buffer);
+  const shift = Math.max(0, Math.ceil(Math.log2(u[1] - u[0])) - bits);
+  return [tilesX, u[0], shift, bits];
+}
 const KEY_SHIFT = 8;
 const FRAME_BUDGET_MS = 20;  // adaptive resolution aims to stay under this
 
@@ -176,30 +199,45 @@ async function loadScene(dir, signal, progress) {
     await new Promise((done) => setTimeout(done));
     return { meta, ...unpack(meta, bytes) };
   }
-  // Exports without a texture carry no "texture" entry and no texture.bin, and
-  // Gaussian-profile ones no "flatTop" entry and no t_radius.bin.
+  // Exports without a texture carry no "texture" entry and no texture.bin,
+  // Gaussian-profile ones no "flatTop" entry and no t_radius.bin, and a model
+  // without levels no "levels" entry and no levels.bin.
   const file = (name) => get(name).then((r) => r.arrayBuffer());
-  const [geom, sh, tex, radius] = await Promise.all([
+  const [geom, sh, tex, radius, levels] = await Promise.all([
     file("geometry.bin"),
     file("sh.bin"),
     meta.texture ? file("texture.bin") : null,
     meta.flatTop ? file("t_radius.bin") : null,
+    meta.levels ? file("levels.bin") : null,
   ]);
-  return { meta, geom, sh, tex, radius };
+  return { meta, geom, sh, tex, radius, levels };
 }
+
+/** The build of a texel-reading stage (fs, raster) for a texel layout (texture.layout): build_shaders.py
+ *  compiles one per layout, since the trainer's lookup takes it as a define. */
+function layoutShaderName(stage, texMeta) {
+  const layout = (texMeta && texMeta.layout) || "linear";
+  if (!["linear", "mass", "energy"].includes(layout)) throw new Error(`unknown texel layout ${layout}`);
+  return layout === "linear" ? `splat.${stage}.wgsl` : `splat.${stage}.${layout}.wgsl`;
+}
+const fsShaderName = (texMeta) => layoutShaderName("fs", texMeta);
 
 /** Show `scene` until `signal` aborts, which frees everything it took: the page
  *  can then call this again for another scene.  Resolves to true once the first
  *  frame is drawn. */
 async function main(scene, signal, progress) {
   if (!navigator.gpu) {
-    status("WebGPU unavailable. Use Chrome/Edge 113+, or enable WebGPU in your browser.");
+    status("This viewer needs WebGPU, which this browser does not offer. Use a recent Chrome or Edge, "
+           + "or a Firefox or Safari version with WebGPU turned on.");
     return false;
   }
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
-  if (!adapter) { status("No WebGPU adapter."); return false; }
+  if (!adapter) {
+    status("WebGPU found no usable graphics adapter: check that hardware acceleration is on in the browser settings.");
+    return false;
+  }
   // The default 128 MB binding limit is smaller than a million primitives of
-  // SH coefficients; ask for whatever the adapter really has.
+  // SH coefficients; ask for whatever the adapter has.
   const device = await adapter.requestDevice({
     requiredLimits: {
       maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
@@ -207,7 +245,7 @@ async function main(scene, signal, progress) {
     },
   });
   // WebGPU reports validation failures asynchronously rather than throwing,
-  // so without this a bad shader or bind group just leaves the canvas empty.
+  // so without this a bad shader or bind group leaves the canvas empty.
   device.addEventListener("uncapturederror", (e) => {
     status("GPU error: " + e.error.message.split("\n")[0]);
     console.error(e.error.message);
@@ -223,16 +261,20 @@ async function main(scene, signal, progress) {
 
   status("loading scene...");
   // One WGSL module per entry point of splat.slang, as build_shaders.py emits them.
-  const [loadedScene, preprocessSrc, vsSrc, fsSrc, sortSrc, overlaySrc] = await Promise.all([
-    loadScene(scene.dir, signal, progress),
+  // The fragment stage depends on the scene's texel layout, so it waits for meta.json.
+  const scenePromise = loadScene(scene.dir, signal, progress);
+  const [loadedScene, preprocessSrc, instancesSrc, vsSrc, fsSrc, rasterSrc, sortSrc, overlaySrc] = await Promise.all([
+    scenePromise,
     shader("splat.preprocess.wgsl"),
+    shader("splat.instances.wgsl"),
     shader("splat.vs.wgsl"),
-    shader("splat.fs.wgsl"),
+    scenePromise.then((s) => shader(fsShaderName(s.meta.texture))),
+    scenePromise.then((s) => shader(layoutShaderName("raster", s.meta.texture))),
     shader("sort.wgsl"),
     shader("overlay.wgsl"),
   ]);
   if (signal.aborted) return false;
-  const { meta, geom: geomBuf, sh: shBuf, tex: texBuf, radius: radiusBuf } = loadedScene;
+  const { meta, geom: geomBuf, sh: shBuf, tex: texBuf, radius: radiusBuf, levels: levelsBuf } = loadedScene;
   const N = meta.numPrimitives;
   const texMeta = meta.texture || null;
   const CHANNELS = { 1: "alpha", 3: "RGB", 4: "RGBA" };
@@ -241,7 +283,10 @@ async function main(scene, signal, progress) {
   // the scene falls back to its SH colours rather than failing to render.
   const texFits = !!texBuf && texBuf.byteLength <= Math.min(
     device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
+  // A progressive model (prog.levels): every stored row, each drawn at the levels of its interval.
+  const levelCounts = levelsBuf ? meta.levels : null;
   let loaded = `${N.toLocaleString()} primitives, SH degree ${meta.shDegree}`;
+  if (levelCounts) loaded += `, ${levelCounts.length} levels`;
   if (texMeta) {
     loaded += texFits
       ? `, ${texMeta.resolution}x${texMeta.resolution} ${CHANNELS[texMeta.channels]} texture`
@@ -269,32 +314,56 @@ async function main(scene, signal, progress) {
     return b;
   };
   const numBlocks = Math.ceil(N / PRE_WG);
-  const sortBlocks = Math.ceil(N / SORT_BLOCK);
   const gGeom = mkStorage(geomBuf);
   const gSh = mkStorage(shBuf);
   // The draw always binds something at 8; without a texture it is never read.
   const gTex = texFits ? mkStorage(texBuf) : buffer(16, B.STORAGE);
   // Likewise at 9: the preprocess reads it only when cull.z flags a flat top.
   const gRadius = radiusBuf ? mkStorage(radiusBuf) : buffer(16, B.STORAGE);
-  const gKeys = buffer(N * 4, B.STORAGE);               // per primitive, from the preprocess
+  // And at 10: read only when params.z picks a level.
+  const gLevels = levelsBuf ? mkStorage(levelsBuf) : buffer(16, B.STORAGE);
+  const gInstCount = buffer(N * 4, B.STORAGE);          // per primitive: instances it is drawn as, from the preprocess
   const gRec = buffer(N * 80, B.STORAGE);               // 5 vec4 per primitive; keep in sync with REC in splat.slang
   const gBlockVis = buffer(numBlocks * 4, B.STORAGE);
-  const gSortKeys = [buffer(N * 4, B.STORAGE), buffer(N * 4, B.STORAGE)];   // ping-pong
-  const gSortVals = [buffer(N * 4, B.STORAGE), buffer(N * 4, B.STORAGE)];
-  const gHist = buffer(sortBlocks * 16 * 4, B.STORAGE);
-  // Live count and, at byte 16, the indirect draw arguments the GPU fills in.
-  const gCounts = buffer(32, B.STORAGE | B.INDIRECT);
+  const gBlockPrims = buffer(numBlocks * 4, B.STORAGE);
+  // Instances listed, needed and primitives kept, and at byte 16 the indirect draw arguments the GPU fills in.
+  const gCounts = buffer(48, B.STORAGE | B.INDIRECT | B.COPY_SRC);   // COPY_SRC for counts() and the raster
+  // The compute raster: `ranges` reads the instance count from a copy (gCounts is its indirect argument), its params
+  // hold the depth bits of a key, and gRanges each 16 px tile's [start, end) (sized with the frame, in ensureHdr).
+  const gCountCopy = buffer(16, B.STORAGE | B.COPY_DST);
+  const gRangesParams = buffer(16, B.UNIFORM | B.COPY_DST);
+  let gRanges = null, rangeTiles = 0;
   const gStats = buffer(16, B.STORAGE | B.COPY_SRC);
   const gStatsRead = buffer(16, B.COPY_DST | B.MAP_READ);
-  const gUniform = buffer(176, B.UNIFORM | B.COPY_DST);   // 11 vec4, see Uniforms in splat.slang
+  const gUniform = buffer(240, B.UNIFORM | B.COPY_DST);   // 15 vec4, see Uniforms in splat.slang
   const gPick = buffer(16, B.COPY_DST | B.MAP_READ);      // one rgba16float pixel, read back
   const gOverlayUniform = buffer(96, B.UNIFORM | B.COPY_DST);
-  const gSortParams = [];
-  for (let p = 0; p < SORT_PASSES; p++) {
-    const b = buffer(16, B.UNIFORM | B.COPY_DST);
-    device.queue.writeBuffer(b, 0, new Uint32Array([4 * p, numBlocks, sortBlocks, 0]));
-    gSortParams.push(b);
+
+  // The sort's buffers hold `cap` instances: one per primitive without meta.clipCull, one per 16 px tile of its box
+  // with it. A frame that needs more reports it (readStats) and the buffers grow, up to what one binding may hold
+  // (8 bytes per instance reference).
+  const maxCap = Math.floor(Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize) / 8);
+  // The compute raster's per-pixel window (splat.slang raster): 8 removes the staircase where large surfels cross,
+  // and 16 gains little more.
+  const PIXEL_WINDOW = 8;
+  let lastRaster = false;                     // whether the last frame drawn was the compute raster's
+  let cap = 0, sortBlocks = 0, gSortKeys = [], gSortVals = [], gInstRef = null, gHist = null, gSortParams = [];
+  function allocSort(n) {
+    for (const b of [...gSortKeys, ...gSortVals, gInstRef, gHist, ...gSortParams]) if (b) b.destroy();
+    cap = Math.min(n, maxCap);
+    sortBlocks = Math.ceil(cap / SORT_BLOCK);
+    gSortKeys = [buffer(cap * 4, B.STORAGE), buffer(cap * 4, B.STORAGE)];   // ping-pong
+    gSortVals = [buffer(cap * 4, B.STORAGE), buffer(cap * 4, B.STORAGE)];
+    gInstRef = buffer(cap * 8, B.STORAGE);                                  // (primitive, tile) per slot
+    gHist = buffer(sortBlocks * 16 * 4, B.STORAGE);
+    gSortParams = [];
+    for (let p = 0; p < RASTER_SORT_PASSES; p++) {
+      const b = buffer(16, B.UNIFORM | B.COPY_DST);
+      device.queue.writeBuffer(b, 0, new Uint32Array([4 * p, numBlocks, sortBlocks, cap]));
+      gSortParams.push(b);
+    }
   }
+  allocSort(meta.clipCull ? Math.max(16 * N, 1 << 20) : N);
 
   status("building pipelines...");
   // Front-to-back accumulation with premultiplied alpha:
@@ -307,6 +376,7 @@ async function main(scene, signal, progress) {
   // residuals leave [0, 1] mid-blend while the trainer clamps only the result.
   const HDR = "rgba16float";
   const preprocessModule = device.createShaderModule({ code: preprocessSrc });
+  const instancesModule = device.createShaderModule({ code: instancesSrc });
   const vsModule = device.createShaderModule({ code: vsSrc });
   const fsModule = device.createShaderModule({ code: fsSrc });
   const sortModule = device.createShaderModule({ code: sortSrc });
@@ -314,11 +384,13 @@ async function main(scene, signal, progress) {
     device.createComputePipeline({ layout: "auto", compute: { module, entryPoint } });
   const kPreprocess = computePipeline(preprocessModule, "preprocess");
   const kScanBlocks = computePipeline(sortModule, "scanBlocks");
-  const kCompact = computePipeline(sortModule, "compact");
+  const kInstances = computePipeline(instancesModule, "instances");
+  const kRaster = computePipeline(device.createShaderModule({ code: rasterSrc }), "raster");
   const kUpsweep = computePipeline(sortModule, "upsweep");
   const kScanHist = computePipeline(sortModule, "scanHist");
   const kScatter = computePipeline(sortModule, "scatter");
   const kDepthStats = computePipeline(sortModule, "depthStats");
+  const kRanges = computePipeline(sortModule, "ranges");
   const pipeline = device.createRenderPipeline({
     layout: "auto",
     vertex: { module: vsModule, entryPoint: "vs" },
@@ -329,27 +401,50 @@ async function main(scene, signal, progress) {
     primitive: { topology: "triangle-strip" },
   });
 
-  // Auto layouts only accept the bindings an entry point actually uses, so
+  // Auto layouts only accept the bindings an entry point uses, so
   // each stage lists exactly its own (numbers as declared in the shaders).
   const group = (p, entries) => device.createBindGroup({
     layout: p.getBindGroupLayout(0),
     entries: Object.entries(entries).map(([b, buf]) => ({ binding: +b, resource: { buffer: buf } })),
   });
-  const preprocessBind = group(kPreprocess, { 0: gUniform, 1: gGeom, 2: gSh, 3: gKeys, 4: gRec, 7: gBlockVis, 9: gRadius });
-  const scanBlocksBind = group(kScanBlocks, { 0: gSortParams[0], 1: gBlockVis, 2: gCounts });
-  const compactBind = group(kCompact, { 1: gBlockVis, 3: gKeys, 6: gSortKeys[0], 7: gSortVals[0] });
-  const passBinds = gSortParams.map((params, p) => {
-    const i = p & 1, o = 1 - i;
-    return {
-      upsweep: group(kUpsweep, { 0: params, 2: gCounts, 4: gSortKeys[i], 8: gHist }),
-      scanHist: group(kScanHist, { 0: params, 8: gHist }),
-      scatter: group(kScatter, { 0: params, 2: gCounts, 4: gSortKeys[i], 5: gSortVals[i],
-                                 6: gSortKeys[o], 7: gSortVals[o], 8: gHist }),
-    };
-  });
-  // An even number of passes lands the sorted list back in buffer 0.
-  const depthStatsBind = group(kDepthStats, { 2: gCounts, 4: gSortKeys[0], 9: gStats });
-  const drawBind = group(pipeline, { 0: gUniform, 5: gRec, 6: gSortVals[0], 8: gTex });
+  const preprocessBind = group(kPreprocess, { 0: gUniform, 1: gGeom, 2: gSh, 3: gInstCount, 4: gRec, 7: gBlockVis,
+                                              9: gRadius, 10: gLevels, 11: gBlockPrims });
+  // Everything that holds a sort buffer, rebuilt when allocSort grows them.
+  let scanBlocksBind, instancesBind, passBinds, depthStatsBind, drawBind;
+  function bindSort() {
+    scanBlocksBind = group(kScanBlocks, { 0: gSortParams[0], 1: gBlockVis, 2: gCounts, 3: gBlockPrims });
+    instancesBind = group(kInstances, { 0: gUniform, 3: gInstCount, 5: gRec, 7: gBlockVis,
+                                        12: gSortKeys[0], 13: gSortVals[0], 14: gInstRef });
+    passBinds = gSortParams.map((params, p) => {
+      const i = p & 1, o = 1 - i;
+      return {
+        upsweep: group(kUpsweep, { 0: params, 2: gCounts, 4: gSortKeys[i], 8: gHist }),
+        scanHist: group(kScanHist, { 0: params, 8: gHist }),
+        scatter: group(kScatter, { 0: params, 2: gCounts, 4: gSortKeys[i], 5: gSortVals[i],
+                                   6: gSortKeys[o], 7: gSortVals[o], 8: gHist }),
+      };
+    });
+    // An even number of passes lands the sorted list back in buffer 0.
+    depthStatsBind = group(kDepthStats, { 2: gCounts, 4: gSortKeys[0], 9: gStats });
+    drawBind = group(pipeline, { 0: gUniform, 5: gRec, 6: gSortVals[0], 8: gTex, 15: gInstRef });
+    bindRaster();
+  }
+  // The compute raster's groups hold the sort buffers and the frame's texture and tile ranges.
+  let hdrTex = null, presentBind = null;     // the frame's float target (ensureHdr)
+  let rangesBind = null, rasterBind = null;
+  function bindRaster() {
+    if (!hdrTex || !gRanges) return;
+    rangesBind = group(kRanges, { 0: gRangesParams, 2: gCountCopy, 4: gSortKeys[0], 10: gRanges });
+    rasterBind = device.createBindGroup({
+      layout: kRaster.getBindGroupLayout(0),
+      entries: [
+        ...Object.entries({ 0: gUniform, 5: gRec, 6: gSortVals[0], 8: gTex, 15: gInstRef, 16: gRanges })
+          .map(([b, buf]) => ({ binding: +b, resource: { buffer: buf } })),
+        { binding: 17, resource: hdrTex.createView() },
+      ],
+    });
+  }
+  bindSort();
 
   const overlayModule = device.createShaderModule({ code: overlaySrc });
   const bgPipeline = device.createRenderPipeline({
@@ -365,19 +460,25 @@ async function main(scene, signal, progress) {
     primitive: { topology: "triangle-strip" },
   });
   // Rebuilt whenever the canvas changes size, with the bind group that reads it.
-  let hdrTex = null, presentBind = null;
   function ensureHdr(w, h) {
     if (hdrTex && hdrTex.width === w && hdrTex.height === h) return;
     if (hdrTex) hdrTex.destroy();
     hdrTex = device.createTexture({
       size: [w, h], format: HDR,
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
-           | GPUTextureUsage.COPY_SRC,
+           | GPUTextureUsage.COPY_SRC | GPUTextureUsage.STORAGE_BINDING,
     });
     presentBind = device.createBindGroup({
       layout: presentPipeline.getBindGroupLayout(0),
       entries: [{ binding: 1, resource: hdrTex.createView() }],
     });
+    const tiles = Math.ceil(w / RASTER_TILE) * Math.ceil(h / RASTER_TILE);
+    if (tiles > rangeTiles) {
+      if (gRanges) gRanges.destroy();
+      gRanges = buffer(tiles * 8, B.STORAGE | B.COPY_DST);
+      rangeTiles = tiles;
+    }
+    bindRaster();
   }
   const linePipeline = device.createRenderPipeline({
     layout: "auto",
@@ -410,13 +511,13 @@ async function main(scene, signal, progress) {
 
   /** Everything between "the uniform changed" and "the order buffer is
    *  right": one compute pass, about twenty dispatches. */
-  function encodeOrdering(enc) {
+  function encodeOrdering(enc, raster = false) {
     const cp = enc.beginComputePass();
     const run = (k, bind, groups) => { cp.setPipeline(k); cp.setBindGroup(0, bind); cp.dispatchWorkgroups(groups); };
     run(kPreprocess, preprocessBind, numBlocks);
     run(kScanBlocks, scanBlocksBind, 1);
-    run(kCompact, compactBind, numBlocks);
-    for (const b of passBinds) {
+    run(kInstances, instancesBind, numBlocks);
+    for (const b of passBinds.slice(0, raster ? RASTER_SORT_PASSES : SORT_PASSES)) {
       run(kUpsweep, b.upsweep, sortBlocks);
       run(kScanHist, b.scanHist, 1);
       run(kScatter, b.scatter, sortBlocks);
@@ -433,19 +534,28 @@ async function main(scene, signal, progress) {
   let visible = 0, depthLo = 0, depthHi = 1, haveDepthRange = false, statsBusy = false;
   const keyBits = new Uint32Array(1), keyFloat = new Float32Array(keyBits.buffer);
   const keyToDepth = (k) => { keyBits[0] = k << KEY_SHIFT; return keyFloat[0]; };
-  function readStats() {
+  function readStats(raster) {        // raster: these counts come from a compute-raster frame (tile-major keys)
     statsBusy = true;
     gStatsRead.mapAsync(GPUMapMode.READ).then(() => {
       const u = new Uint32Array(gStatsRead.getMappedRange());
       const lo = keyToDepth(u[0]), hi = keyToDepth(u[1]);
       const shown = visible;
       visible = u[2];
+      const needed = u[3];
       gStatsRead.unmap();
       statsBusy = false;
+      // More instances than the sort holds: the frame dropped the last ones. Grow (with room) and draw again.
+      if (needed > cap && cap < maxCap) {
+        allocSort(Math.ceil(needed * 1.25 / (1 << 20)) * (1 << 20));
+        bindSort();
+        markDirty();
+      } else if (needed > cap) {
+        status(`${loaded}; this view needs ${needed.toLocaleString()} tile instances, the GPU holds ${cap.toLocaleString()}: some splats are missing`);
+      }
       // The count lands after its frame was labelled; a view that has since gone
       // idle draws no further frame to correct the label.
       if (visible !== shown) showStats(...statsArgs);
-      if (!(visible > 0)) return;
+      if (!(visible > 0) || raster) return;   // a tile-major list holds no depth percentiles
       const lo0 = depthLo, hi0 = depthHi;
       if (!haveDepthRange) { depthLo = lo; depthHi = hi; haveDepthRange = true; }
       else { depthLo += (lo - depthLo) * 0.3; depthHi += (hi - depthHi) * 0.3; }
@@ -462,7 +572,8 @@ async function main(scene, signal, progress) {
   const captureFps = meta.fps || 30;
   let time = 0, playing = frames > 1, lastFrame = performance.now();
   let camIndex = 0;
-  const uni = new Float32Array(44);
+  const uni = new Float32Array(60);
+  const uniU32 = new Uint32Array(uni.buffer);
   const overlayUni = new Float32Array(24);
 
   // The backdrop and the playback rate have no binding below, so a scene opened
@@ -472,6 +583,8 @@ async function main(scene, signal, progress) {
     showCams: false, camScale: 0.08, showAxes: false, bg: +$("bg").value,
     resScale: 1, autoRes: true, cull: 0.01, lock: false, speed: +$("speed").value, loop: true,
     texture: texFits,
+    level: levelCounts ? 0 : -1,
+    pixelOrder: true,
   };
 
   // Anything that changes what the next frame should look like goes through
@@ -524,14 +637,24 @@ async function main(scene, signal, progress) {
   // ---- display panel ----
   const modeSel = $("mode");
   modeSel.length = 0;
-  MODES.forEach((m, i) => modeSel.add(new Option(m.label, String(i))));
-  const setMode = (i) => {
-    state.mode = i;
+  const has = { texture: texFits, levels: !!levelCounts };
+  MODES.forEach((m) => {
+    const option = new Option(m.label, String(m.value));
+    option.disabled = !!m.needs && !has[m.needs];
+    if (option.disabled) option.title = `this scene has no ${m.needs}`;
+    modeSel.add(option);
+  });
+  const setMode = (value) => {
+    const m = modeOf(value);
+    state.mode = m.needs && !has[m.needs] ? 0 : m.value;
     markDirty();
-    modeSel.value = String(i);
-    const m = MODES[i];
-    $("legend").hidden = !m.ramp;
-    if (m.ramp) { $("legBar").className = m.ramp; $("legName").textContent = m.legend; }
+    modeSel.value = String(state.mode);
+    const shown = modeOf(state.mode);
+    $("legend").hidden = !shown.ramp;
+    if (shown.ramp) {
+      $("legBar").className = shown.ramp;
+      $("legName").textContent = shown.legend || "";
+    }
   };
   modeSel.onchange = () => setMode(+modeSel.value);
   setMode(0);
@@ -566,6 +689,27 @@ async function main(scene, signal, progress) {
   texCheck.onchange = () => setTexture(texCheck.checked);
   setTexture(texFits);
 
+  // ---- level ----
+  // A progressive model holds several counts in one set of rows; level 0 is the finest.
+  const levelSel = $("level");
+  // A change of level fades over this many capture frames, as the supplement's level-switch test does (splat.slang).
+  const LEVEL_FADE_FRAMES = 12;
+  let levelFade = null;                     // { from: previous level, start: ms } while a switch is fading
+  levelSel.hidden = !levelCounts;
+  levelSel.replaceChildren();
+  (levelCounts || []).forEach((n, k) =>
+    levelSel.add(new Option(`level ${k}: ${Number(n).toLocaleString()}`, String(k))));
+  const setLevel = (k) => {
+    if (!levelCounts) return;
+    const before = state.level;
+    state.level = Math.max(0, Math.min(levelCounts.length - 1, k));
+    if (before >= 0 && before !== state.level) levelFade = { from: before, start: performance.now() };
+    levelSel.value = String(state.level);
+    markDirty();
+  };
+  levelSel.onchange = () => setLevel(+levelSel.value);
+  setLevel(0);
+
   const camsCtl = check("showCams", (v) => { state.showCams = v; rebuildGizmos(); });
   slider("camScale", (v) => { state.camScale = v; rebuildGizmos(); }, (v) => v.toFixed(2));
   const axesCtl = check("showAxes", (v) => { state.showAxes = v; rebuildGizmos(); });
@@ -573,11 +717,12 @@ async function main(scene, signal, progress) {
 
   slider("resScale", (v) => { state.resScale = v; markDirty(); }, (v) => v.toFixed(1) + "x");
   const autoCtl = check("autoRes", (v) => { state.autoRes = v; markDirty(); });
+  check("pixelOrder", (v) => { state.pixelOrder = v; markDirty(); });
   $("fov").value = String(Math.round(cam.fovY * 180 / Math.PI));
   const fovCtl = slider("fov", (v) => { cam.fovY = v * Math.PI / 180; markDirty(); }, (v) => v + "°");
   // The slider carries log10(epsilon); the readout is the sigma cut-off that
-  // implies, which is the number that actually means something when you are
-  // deciding how much of a primitive's tail to keep.
+  // implies, the number to read when deciding how much of a primitive's tail
+  // to keep.
   slider("cull", (v) => { state.cull = Math.pow(10, v); markDirty(); },
          (v) => Math.sqrt(-2 * Math.log(Math.pow(10, v))).toFixed(1) + "σ");
 
@@ -767,7 +912,11 @@ async function main(scene, signal, progress) {
     else if (k === "ArrowRight") { setPlaying(false); setFrame(frameIndex() + stride); }
     else if (k === "Home") { setPlaying(false); setFrame(0); }
     else if (k === "End") { setPlaying(false); setFrame(frames - 1); }
-    else if (k >= "1" && k <= String(MODES.length)) setMode(+k - 1);
+    // 1 ... 9, then 0: the menu's first ten entries, in order.
+    else if (k.length === 1 && k >= "0" && k <= "9") {
+      const m = MODES[(+k + 9) % 10];
+      if (m) setMode(m.value);
+    }
     else if (k === "[") gotoCamera(camIndex - 1);
     else if (k === "]") gotoCamera(camIndex + 1);
     else if (k === "l") lockCtl.toggle();
@@ -775,6 +924,8 @@ async function main(scene, signal, progress) {
     else if (k === "g") axesCtl.toggle();
     else if (k === "p") pointCtl.set(state.pointSize > 0 ? 0 : 2);
     else if (k === "t" && texFits) setTexture(!state.texture);
+    else if (k === "." && levelCounts) setLevel(state.level + 1);
+    else if (k === "," && levelCounts) setLevel(state.level - 1);
     else if (k === "v") autoCtl.toggle();
     else if (k === "r") resetView();
     else if (k === "f") { takeControl(); cam.glideTo(cam.framePose(), performance.now()); markDirty(); }
@@ -790,9 +941,9 @@ async function main(scene, signal, progress) {
   // ---- what the camera is right now ----
   const viewMatrix = () => (state.lock ? meta.cameras[camIndex].w2c : cam.viewMatrix());
   const eyePosition = () => (state.lock ? poseOf(meta.cameras[camIndex]).eye : cam.eye);
-  /** Locked, the dataset's own intrinsics letterboxed into the canvas -- that is
-   *  what makes a locked view directly comparable with the ground-truth frame.
-   *  Free, the panel's field of view centred on the canvas. */
+  /** Locked, the dataset's own intrinsics letterboxed into the canvas, so a
+   *  locked view compares directly with the ground-truth frame.  Free, the
+   *  panel's field of view centred on the canvas. */
   function intrinsics(w, h) {
     if (state.lock) {
       const c = meta.cameras[camIndex];
@@ -837,12 +988,24 @@ async function main(scene, signal, progress) {
 
     const out = document.createElement("canvas");
     out.width = w; out.height = h;
-    out.getContext("2d").putImageData(img, 0, 0);
+    const g = out.getContext("2d");
+    g.putImageData(img, 0, 0);
+    // A scene whose licence asks for its notice on derived images (scene.credit) carries it on the PNG too.
+    if (scene.credit) {
+      const px = Math.max(11, Math.round(h / 60)), pad = Math.round(px * 0.8);
+      g.font = `${px}px ui-sans-serif, system-ui, sans-serif`;
+      g.textBaseline = "bottom";
+      const tw = g.measureText(scene.credit).width;
+      g.fillStyle = "rgba(11, 13, 16, .72)";
+      g.fillRect(pad - px * 0.5, h - pad - px * 1.5, tw + px, px * 1.8);
+      g.fillStyle = "#e6e8ea";
+      g.fillText(scene.credit, pad, h - pad);
+    }
     out.toBlob((blob) => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `prismatlas_${MODES[state.mode].label.replace(/\s+/g, "-")}_f${frameIndex()}.png`;
+      a.download = `prismatlas_${modeOf(state.mode).label.replace(/[\s/]+/g, "-")}_f${frameIndex()}.png`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
       status(loaded);
@@ -860,6 +1023,9 @@ async function main(scene, signal, progress) {
   function pick(uni, px, py, view, eye, k) {
     const pickUni = uni.slice();
     pickUni[28] = MODE_PICK;
+    const pickU32 = new Uint32Array(pickUni.buffer);
+    pickU32[51] = 0;
+    pickU32.fill(0, 56, 60);                  // the hardware path: its depth-sorted list blends the depth
     device.queue.writeBuffer(gUniform, 0, pickUni);
 
     const enc = device.createCommandEncoder();
@@ -955,8 +1121,28 @@ async function main(scene, signal, progress) {
     }
     if (cam.update(now)) markDirty();
 
+    // A level switch fading in: s rises smoothly over LEVEL_FADE_FRAMES frames of the capture's clock.
+    let fadeS = 1, fadeOn = 0, fadeFrom = -1;
+    if (levelFade) {
+      const x = (performance.now() - levelFade.start) / (1000 * LEVEL_FADE_FRAMES / captureFps);
+      if (x >= 1) {
+        levelFade = null;
+        markDirty();                      // one more frame, with the new level alone
+      } else {
+        const c = Math.max(x, 0);
+        fadeS = c * c * (3 - 2 * c);
+        fadeOn = 1;
+        fadeFrom = levelFade.from;
+        markDirty();
+      }
+    }
+
     const idle = !playing && now - lastChange > 400;
     const full = shotPending || idle || !state.autoRes;
+    // The trained order sorts each 16 px tile once, so where two large surfels cross the crossing is a 16 px staircase
+    // (the trainer draws it too). The compute raster keeps those tiles and resorts every pixel by its own hit depth;
+    // the depth view and the pick read the hardware path's one depth-sorted list.
+    const raster = state.pixelOrder && state.mode !== 1;
     const dpr = Math.min(window.devicePixelRatio || 1, 2) * state.resScale * (full ? 1 : autoScale);
     const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
     const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
@@ -991,16 +1177,31 @@ async function main(scene, signal, progress) {
       eye[0], eye[1], eye[2], 0,
       fx, fy, cx, cy,
       w, h, (0.5 * w) / fx, (0.5 * h) / fy,
-      time, state.shDeg, 0, meta.numSh,
+      time, state.shDeg, state.level, meta.numSh,
       state.mode, state.splatScale, state.opacity, state.pointSize * dpr,
       depthLo, depthHi, stats.speedHi, stats.durationHi,
-      state.cull, meta.near * 0.1, radiusBuf ? 1 : 0, 0,
+      // raster.clip_cull: the culls and blend order the model was trained with.
+      state.cull, meta.cullNear ?? meta.near * 0.1, radiusBuf ? 1 : 0, meta.clipCull ? 1 : 0,
       // A grid spans +-rangeSigma, so it has resolution / (2 rangeSigma) texels per sigma.
       state.texture ? texMeta.channels : 0,
       texMeta ? texMeta.resolution : 0,
       texMeta ? texMeta.resolution / (2 * texMeta.rangeSigma) : 0,
       texMeta ? texMeta.border : 0,
+      // How a texel's colour meets the SH colour, as the trainer's TEX_MUL_RGB / TEX_CLAMP_RGB /
+      // TEX_FILTER_CENTRE; older exports have none of them.
+      texMeta && texMeta.mulRgb ? 1 : 0,
+      texMeta && texMeta.clampRgb ? 1 : 0,
+      texMeta && texMeta.filterCentre ? 1 : 0,
+      0,
     ]);
+    uniU32[48] = cap;                 // Uniforms.inst.x: the instances the sort buffers hold
+    uniU32[49] = levelCounts ? levelCounts.length : 0;        // inst.y: the model's levels
+    uni[52] = fadeFrom; uni[53] = fadeS; uni[54] = fadeOn; uni[55] = 0;   // fade: a level switch in progress
+    uniU32[50] = 0;                                           // inst.z: the hardware path's order tile (16 px)
+    uniU32[51] = raster ? PIXEL_WINDOW : 0;                   // inst.w: the compute raster's per-pixel window
+    const sortp = raster ? rasterParams(w, h, meta.cullNear ?? meta.near * 0.1) : [0, 0, 0, 0];
+    uniU32.set(sortp, 56);                                    // sortp: 0 depth bits = the hardware path
+    lastRaster = raster;
     ensureHdr(w, h);
     if (pickAt && !pickBusy) {
       const px = Math.max(0, Math.min(w - 1, Math.floor(pickAt.x * w / canvas.clientWidth)));
@@ -1021,20 +1222,37 @@ async function main(scene, signal, progress) {
     device.queue.writeBuffer(gOverlayUniform, 0, overlayUni);
 
     const enc = device.createCommandEncoder();
-    encodeOrdering(enc);
+    encodeOrdering(enc, raster);
     const copyStats = !statsBusy;
     if (copyStats) enc.copyBufferToBuffer(gStats, 0, gStatsRead, 0, 16);
+
+    if (raster) {
+      // Tile ranges of the tile-major list, then one workgroup per 16 px tile writes every pixel of hdrTex.
+      device.queue.writeBuffer(gRangesParams, 0, new Uint32Array([sortp[3], 0, 0, 0]));
+      enc.clearBuffer(gRanges);
+      enc.copyBufferToBuffer(gCounts, 0, gCountCopy, 0, 16);
+      const cp = enc.beginComputePass();
+      cp.setPipeline(kRanges);
+      cp.setBindGroup(0, rangesBind);
+      cp.dispatchWorkgroupsIndirect(gCounts, 32);
+      cp.setPipeline(kRaster);
+      cp.setBindGroup(0, rasterBind);
+      cp.dispatchWorkgroups(Math.ceil(w / RASTER_TILE), Math.ceil(h / RASTER_TILE));
+      cp.end();
+    }
 
     const blend = enc.beginRenderPass({
       colorAttachments: [{
         view: hdrTex.createView(),
         clearValue: { r: 0, g: 0, b: 0, a: 0 },
-        loadOp: "clear", storeOp: "store",
+        loadOp: raster ? "load" : "clear", storeOp: "store",
       }],
     });
-    blend.setPipeline(pipeline);
-    blend.setBindGroup(0, drawBind);
-    blend.drawIndirect(gCounts, 16);
+    if (!raster) {
+      blend.setPipeline(pipeline);
+      blend.setBindGroup(0, drawBind);
+      blend.drawIndirect(gCounts, 16);
+    }
     // Backdrop after the splats: it fills whatever coverage they left behind.
     blend.setPipeline(bgPipeline);
     blend.setBindGroup(0, bgBind);
@@ -1060,15 +1278,16 @@ async function main(scene, signal, progress) {
     }
     pass.end();
     device.queue.submit([enc.finish()]);
-    if (copyStats) readStats();
+    if (copyStats) readStats(raster);
 
     if (shotPending) { shotPending = false; grab(w, h); }
 
     showStats(idle, w, h);
     if (!$("legend").hidden) {
-      const [lo, hi] = legendRange();
-      $("legLo").textContent = fmt(lo);
-      $("legHi").textContent = fmt(hi);
+      const cats = modeOf(state.mode).cats;
+      const [lo, hi] = cats || legendRange().map(fmt);
+      $("legLo").textContent = lo;
+      $("legHi").textContent = hi;
     }
     requestAnimationFrame(frame);
   }
@@ -1085,11 +1304,28 @@ async function main(scene, signal, progress) {
     if (state.mode === 1) return [depthLo, depthHi];
     if (state.mode === 4) return [0, stats.speedHi];
     if (state.mode === 5) return [0, stats.durationHi];
+    if (state.mode === 9) return [0, 1.25];                    // DETAIL_HI in splat.slang
+    if (state.mode === 11) return [0, levelCounts ? levelCounts.length - 1 : 0];
     return [0, 1];
   }
 
   // The live camera and settings, for the devtools console and the browser tests.
-  window.viewer = { cam, state, meta };
+  // `visible` (primitives drawn in the last frame read back) and `cap` (instances the sort holds) are read-only;
+  // counts() orders the last frame's view again and resolves to its exact counts.
+  async function counts() {
+    const read = buffer(16, B.COPY_DST | B.MAP_READ);
+    const enc = device.createCommandEncoder();
+    encodeOrdering(enc, lastRaster);
+    enc.copyBufferToBuffer(gCounts, 0, read, 0, 16);
+    device.queue.submit([enc.finish()]);
+    await read.mapAsync(GPUMapMode.READ);
+    const [listed, needed, primitives] = new Uint32Array(read.getMappedRange());
+    read.unmap();
+    read.destroy();
+    return { listed, needed, primitives };
+  }
+  window.viewer = { cam, state, meta, counts, get visible() { return visible; }, get cap() { return cap; },
+                    get fading() { return !!levelFade; } };
 
   markDirty();
   frame(performance.now());       // draws immediately, then self-schedules
@@ -1106,6 +1342,48 @@ function boot() {
   const megabytes = (bytes) => (bytes / 1e6).toFixed(0);
   const cards = [];
   let live = null, current = -1;
+
+  // The notice over the scene's picture while it downloads and unpacks, or why it cannot be shown.
+  const notice = (title, text, fraction = null, failed = false) => {
+    const box = $("loading");
+    box.hidden = false;
+    box.classList.toggle("busy", fraction === null && !failed);
+    box.classList.toggle("failed", failed);
+    $("loadTitle").textContent = title;
+    $("loadText").textContent = text;
+    if (fraction !== null) box.style.setProperty("--f", fraction.toFixed(3));
+  };
+
+  // The controls, once per visit, until the scene is first touched.
+  let hinted = false;
+  const hint = () => {
+    if (hinted) return;
+    hinted = true;
+    const el = $("hint");
+    el.hidden = false;
+    const gone = () => el.classList.add("gone");
+    setTimeout(gone, 9000);
+    for (const type of ["pointerdown", "wheel", "keydown", "touchstart"]) {
+      addEventListener(type, gone, { once: true, passive: true });
+    }
+  };
+
+  // The scene's credit line (scene.credit, with scene.creditLink to its licence), kept on screen while it shows.
+  const credit = (scene) => {
+    const el = $("credit");
+    el.replaceChildren();
+    el.hidden = !scene.credit;
+    if (!scene.credit) return;
+    el.append(scene.credit);
+    if (scene.creditLink) {
+      const a = document.createElement("a");
+      a.href = scene.creditLink;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.textContent = "licence";
+      el.append(a);
+    }
+  };
 
   const open = (i) => {
     if (i === current) return;
@@ -1127,20 +1405,37 @@ function boot() {
     // The scene's picture stands in for it until its first frame is drawn.
     $("poster").hidden = !scene.thumb;
     if (scene.thumb) $("poster").src = scene.thumb;
+    credit(scene);
+    const title = scene.name || "scene";
+    notice(title, "starting…");
 
     const progress = (f) => {
       if (signal.aborted) return;
       if (card) card.style.setProperty("--loaded", f.toFixed(3));
-      status(f < 1 ? `downloading ${scene.name}: ${megabytes(f * scene.bytes)} / ${megabytes(scene.bytes)} MB`
-                   : `unpacking ${scene.name}…`);
+      if (f < 1) {
+        const text = scene.bytes ? `downloading ${megabytes(f * scene.bytes)} / ${megabytes(scene.bytes)} MB`
+                                 : `downloading ${Math.round(f * 100)} %`;
+        status(`${text} (${title})`);
+        notice(title, text, f);
+      } else {
+        status(`unpacking ${title}…`);
+        notice(title, "unpacking…");
+      }
     };
     main(scene, signal, progress).then((drawn) => {
-      if (signal.aborted || !drawn) return;
+      if (signal.aborted) return;
+      if (!drawn) {                         // no WebGPU, no adapter: main said why in the status line
+        notice("Cannot show this scene", $("status").textContent, null, true);
+        return;
+      }
       $("poster").hidden = true;
+      $("loading").hidden = true;
       if (card) card.style.removeProperty("--loaded");
+      hint();
     }).catch((e) => {
       if (signal.aborted) return;           // a fetch cut short by the next scene
       status("error: " + e.message);
+      notice(`Could not load ${title}`, e.message, null, true);
       console.error(e);
     });
   };
@@ -1150,7 +1445,8 @@ function boot() {
       const card = document.createElement("button");
       card.type = "button";
       card.className = "card";
-      card.title = `${scene.primitives.toLocaleString()} primitives, ${scene.frames} frames, `
+      card.title = (scene.note ? scene.note + "\n" : "")
+                 + `${scene.primitives.toLocaleString()} primitives, ${scene.frames} frames, `
                  + `${megabytes(scene.bytes)} MB to download`;
       const picture = new Image();
       picture.src = scene.thumb;
@@ -1160,8 +1456,15 @@ function boot() {
       name.textContent = scene.name;
       const size = document.createElement("span");
       size.className = "size";
-      size.textContent = `${Math.round(scene.primitives / 1e3)}k · ${megabytes(scene.bytes)} MB`;
+      size.textContent = `${Math.round(scene.primitives / 1e3)}k · `
+                       + (scene.levels ? `${scene.levels} levels · ` : "") + `${megabytes(scene.bytes)} MB`;
       card.append(picture, name, size);
+      if (scene.note) {
+        const note = document.createElement("span");
+        note.className = "note";
+        note.textContent = scene.note;
+        card.append(note);
+      }
       card.onclick = () => open(i);
       $("reel").append(card);
       cards.push(card);
@@ -1177,11 +1480,9 @@ function boot() {
       e.preventDefault();
     });
     $("picker").hidden = false;
-    // On a phone the settings panel would cover the picker and half the scene.
-    if (matchMedia("(max-width: 720px)").matches) {
-      $("panel").hidden = true;
-      $("panelToggle").classList.remove("on");
-    }
+    // A packed site is for visitors: the scene first, the settings one click (or Tab) away.
+    $("panel").hidden = true;
+    $("panelToggle").classList.remove("on");
   }
 
   const named = scenes.findIndex((s) => s.name && s.name === location.hash.slice(1));
