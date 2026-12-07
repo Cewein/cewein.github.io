@@ -56,6 +56,15 @@ const BINS : u32 = 16u;                  // 4-bit digits
 
 // ----------------------------------------------------------- scan helpers
 var<workgroup> scan1 : array<u32, WG>;
+var<workgroup> liveShared : u32;
+
+/** The instances listed this frame, as a workgroup-uniform value: the radix passes are dispatched over the
+ *  capacity, and a block past the live count returns at once instead of scanning empty keys.  Must be called
+ *  from uniform control flow. */
+fn liveCount(lid : u32) -> u32 {
+    if (lid == 0u) { liveShared = counts[0]; }
+    return workgroupUniformLoad(&liveShared);
+}
 
 /** Exclusive prefix sum of one value per thread across the workgroup.
  *  Returns (exclusive prefix, workgroup total).  Must be called from uniform
@@ -164,7 +173,8 @@ fn digitCounts(base : u32, n : u32) -> Counts {
 @compute @workgroup_size(256)
 fn upsweep(@builtin(local_invocation_index) lid : u32,
            @builtin(workgroup_id) wid : vec3<u32>) {
-    let n = counts[0];
+    let n = liveCount(lid);
+    if (wid.x * BLOCK >= n) { return; }
     let c = digitCounts(wid.x * BLOCK + lid * ELEMS, n);
     let ex = wgScan8(lid, c);
     if (lid < BINS) {
@@ -180,9 +190,10 @@ var<workgroup> binTotal : array<u32, BINS>;
  *  the scatter stable. */
 @compute @workgroup_size(256)
 fn scanHist(@builtin(local_invocation_index) lid : u32) {
-    let per = (P.sortBlocks + WG - 1u) / WG;
+    let live = (liveCount(lid) + BLOCK - 1u) / BLOCK;
+    let per = (live + WG - 1u) / WG;
     let lo = lid * per;
-    let hi = min(lo + per, P.sortBlocks);
+    let hi = min(lo + per, live);
     for (var d = 0u; d < BINS; d++) {
         var sum = 0u;
         for (var b = lo; b < hi; b++) { sum += hist[b * BINS + d]; }
@@ -211,7 +222,8 @@ fn scanHist(@builtin(local_invocation_index) lid : u32) {
 @compute @workgroup_size(256)
 fn scatter(@builtin(local_invocation_index) lid : u32,
            @builtin(workgroup_id) wid : vec3<u32>) {
-    let n = counts[0];
+    let n = liveCount(lid);
+    if (wid.x * BLOCK >= n) { return; }
     let base = wid.x * BLOCK + lid * ELEMS;
     let c = digitCounts(base, n);
     let ex = wgScan8(lid, c);

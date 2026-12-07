@@ -240,7 +240,7 @@
       </label>
 
       <h2>quality</h2>
-      <label>resolution
+      <label title="render resolution relative to the default: the display's own, at most 1920 x 1080">resolution
         <input id="resScale" type="range" min="0.3" max="2" step="0.1" value="1">
         <output id="resScaleV"></output>
       </label>
@@ -264,6 +264,7 @@
       <button id="pickPrev" title="previous scene (PgUp)">‹</button>
       <div id="reel"></div>
       <button id="pickNext" title="next scene (PgDn)">›</button>
+      <button id="pickHide" title="fold the scene menu away (M)" aria-label="hide scene menu">▴</button>
     </nav>
 
     <div id="help" hidden>
@@ -301,6 +302,7 @@
             <dt>V</dt><dd>adaptive resolution while moving</dd>
             <dt>ctrl+S</dt><dd>save PNG</dd>
             <dt>PgUp PgDn</dt><dd>previous / next scene</dd>
+            <dt>M</dt><dd>scene menu</dd>
             <dt>Tab</dt><dd>settings panel</dd>
             <dt>H</dt><dd>hide all chrome</dd>
             <dt>?</dt><dd>this list</dd>
@@ -332,6 +334,7 @@
     <button id="texture" title="per-primitive texture on / off (T)">texture</button>
     <select id="level" title="level of a progressive model: finer / coarser (, / .)" hidden></select>
     <span class="sep"></span>
+    <button id="scenesToggle" class="on" title="scene menu (M)" hidden>scenes</button>
     <button id="panelToggle" class="on" title="settings (tab)">settings</button>
     <button id="helpToggle" title="controls (?)">?</button>
   </footer>

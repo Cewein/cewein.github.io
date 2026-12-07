@@ -126,6 +126,10 @@ function rasterParams(w, h, near) {
 }
 const KEY_SHIFT = 8;
 const FRAME_BUDGET_MS = 20;  // adaptive resolution aims to stay under this
+// The render's size at resolution 1.0x fits in 1080p: at most 1920 pixels along the canvas's long side and 1080
+// along its short side.  A Retina window at 2x would otherwise render about 4.7 M pixels, several times what the
+// scenes were captured at, and the raster's cost grows with the pixel count.
+const MAX_LONG = 1920, MAX_SHORT = 1080;
 
 // Navigation rates.  Orbit is radians per CSS pixel of drag; the wheel scales
 // the pivot distance by exp(rate * pixels), a trackpad pinch ten times faster.
@@ -385,7 +389,12 @@ async function main(scene, signal, progress) {
   const kPreprocess = computePipeline(preprocessModule, "preprocess");
   const kScanBlocks = computePipeline(sortModule, "scanBlocks");
   const kInstances = computePipeline(instancesModule, "instances");
-  const kRaster = computePipeline(device.createShaderModule({ code: rasterSrc }), "raster");
+  const rasterModule = device.createShaderModule({ code: rasterSrc });
+  const kRaster = computePipeline(rasterModule, "raster");
+  // The colour view's own build of the raster (splat.raster*.wgsl): the same fragments through a shading path cut
+  // down to that view, which runs markedly faster.  It reads 4-channel texels as vec4s, so other layouts keep `raster`.
+  const kRasterFast = computePipeline(rasterModule, "rasterFast");
+  const fastTexels = !texMeta || texMeta.channels === 4;
   const kUpsweep = computePipeline(sortModule, "upsweep");
   const kScanHist = computePipeline(sortModule, "scanHist");
   const kScatter = computePipeline(sortModule, "scatter");
@@ -419,7 +428,7 @@ async function main(scene, signal, progress) {
       const i = p & 1, o = 1 - i;
       return {
         upsweep: group(kUpsweep, { 0: params, 2: gCounts, 4: gSortKeys[i], 8: gHist }),
-        scanHist: group(kScanHist, { 0: params, 8: gHist }),
+        scanHist: group(kScanHist, { 2: gCounts, 8: gHist }),
         scatter: group(kScatter, { 0: params, 2: gCounts, 4: gSortKeys[i], 5: gSortVals[i],
                                    6: gSortKeys[o], 7: gSortVals[o], 8: gHist }),
       };
@@ -431,7 +440,7 @@ async function main(scene, signal, progress) {
   }
   // The compute raster's groups hold the sort buffers and the frame's texture and tile ranges.
   let hdrTex = null, presentBind = null;     // the frame's float target (ensureHdr)
-  let rangesBind = null, rasterBind = null;
+  let rangesBind = null, rasterBind = null, rasterFastBind = null;
   function bindRaster() {
     if (!hdrTex || !gRanges) return;
     rangesBind = group(kRanges, { 0: gRangesParams, 2: gCountCopy, 4: gSortKeys[0], 10: gRanges });
@@ -439,6 +448,14 @@ async function main(scene, signal, progress) {
       layout: kRaster.getBindGroupLayout(0),
       entries: [
         ...Object.entries({ 0: gUniform, 5: gRec, 6: gSortVals[0], 8: gTex, 15: gInstRef, 16: gRanges })
+          .map(([b, buf]) => ({ binding: +b, resource: { buffer: buf } })),
+        { binding: 17, resource: hdrTex.createView() },
+      ],
+    });
+    rasterFastBind = device.createBindGroup({
+      layout: kRasterFast.getBindGroupLayout(0),
+      entries: [
+        ...Object.entries({ 0: gUniform, 5: gRec, 6: gSortVals[0], 15: gInstRef, 16: gRanges, 18: gTex })
           .map(([b, buf]) => ({ binding: +b, resource: { buffer: buf } })),
         { binding: 17, resource: hdrTex.createView() },
       ],
@@ -1143,7 +1160,10 @@ async function main(scene, signal, progress) {
     // (the trainer draws it too). The compute raster keeps those tiles and resorts every pixel by its own hit depth;
     // the depth view and the pick read the hardware path's one depth-sorted list.
     const raster = state.pixelOrder && state.mode !== 1;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2) * state.resScale * (full ? 1 : autoScale);
+    // At most 2 device pixels per CSS pixel, and no more than 1080p; the resolution slider scales from there.
+    const cw = Math.max(1, canvas.clientWidth), ch = Math.max(1, canvas.clientHeight);
+    const fit = Math.min(MAX_LONG / Math.max(cw, ch), MAX_SHORT / Math.min(cw, ch));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2, fit) * state.resScale * (full ? 1 : autoScale);
     const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
     const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
     const resized = canvas.width !== w || canvas.height !== h;
@@ -1235,8 +1255,9 @@ async function main(scene, signal, progress) {
       cp.setPipeline(kRanges);
       cp.setBindGroup(0, rangesBind);
       cp.dispatchWorkgroupsIndirect(gCounts, 32);
-      cp.setPipeline(kRaster);
-      cp.setBindGroup(0, rasterBind);
+      const fast = state.mode === 0 && fastTexels;
+      cp.setPipeline(fast ? kRasterFast : kRaster);
+      cp.setBindGroup(0, fast ? rasterFastBind : rasterBind);
       cp.dispatchWorkgroups(Math.ceil(w / RASTER_TILE), Math.ceil(h / RASTER_TILE));
       cp.end();
     }
@@ -1342,6 +1363,11 @@ function boot() {
   const megabytes = (bytes) => (bytes / 1e6).toFixed(0);
   const cards = [];
   let live = null, current = -1;
+  /** Scroll the scene menu so `card` sits in its middle. */
+  const centre = (card, behavior = "smooth") => {
+    const reel = $("reel");
+    reel.scrollTo({ left: card.offsetLeft - (reel.clientWidth - card.offsetWidth) / 2, behavior });
+  };
 
   // The notice over the scene's picture while it downloads and unpacks, or why it cannot be shown.
   const notice = (title, text, fraction = null, failed = false) => {
@@ -1397,8 +1423,7 @@ function boot() {
       c.style.removeProperty("--loaded");
     });
     if (card) {
-      const reel = $("reel");
-      reel.scrollTo({ left: card.offsetLeft - (reel.clientWidth - card.offsetWidth) / 2, behavior: "smooth" });
+      centre(card);
       // The link then reopens on this scene; a frame that forbids it loses nothing else.
       try { history.replaceState(null, "", "#" + scene.name); } catch { /* sandboxed */ }
     }
@@ -1473,13 +1498,25 @@ function boot() {
     $("pickPrev").onclick = () => step(-1);
     $("pickNext").onclick = () => step(1);
     $("pickPrev").hidden = $("pickNext").hidden = scenes.length < 2;
+    // The menu folds away with its own ▴ button, the footer's "scenes" toggle or M, and comes back with either of
+    // the last two.
+    const setPicker = (on) => {
+      $("picker").hidden = !on;
+      $("scenesToggle").classList.toggle("on", on);
+      if (on && cards[current]) centre(cards[current], "auto");      // a scene picked while it was away
+    };
+    $("scenesToggle").hidden = false;
+    $("scenesToggle").onclick = () => setPicker($("picker").hidden);
+    $("pickHide").onclick = () => setPicker(false);
     addEventListener("keydown", (e) => {
       const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement;
-      if (typing || (e.key !== "PageUp" && e.key !== "PageDown")) return;
-      step(e.key === "PageUp" ? -1 : 1);
+      if (typing) return;
+      if (e.key === "PageUp" || e.key === "PageDown") step(e.key === "PageUp" ? -1 : 1);
+      else if (e.key.toLowerCase() === "m" && !e.metaKey && !e.ctrlKey && !e.altKey) setPicker($("picker").hidden);
+      else return;
       e.preventDefault();
     });
-    $("picker").hidden = false;
+    setPicker(true);
     // A packed site is for visitors: the scene first, the settings one click (or Tab) away.
     $("panel").hidden = true;
     $("panelToggle").classList.remove("on");

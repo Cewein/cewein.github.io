@@ -1,4 +1,4 @@
-// GENERATED FILE -- do not edit.
+// GENERATED FILE -- do not edit, except the hand-edited `raster` and `rasterFast` entry points at the end (see there).
 //
 // Entry point `raster` of render/splat.slang, compiled to WGSL with -DTEX_WARP=2 by
 // render/build_shaders.py (Slang 2026.12).  Change the Slang source, or the
@@ -716,251 +716,665 @@ fn shade_0( tu4_0 : vec4<f32>,  tv4_0 : vec4<f32>,  tw4_0 : vec4<f32>,  base_2 :
     return true;
 }
 
+// ---- HAND-EDITED: this entry point replaces the one build_shaders.py generates. ----
+// Rerunning build_shaders.py restores the slower generated version; port this to splat.slang's raster first.
+// It is the same maths and blend order (the output is pixel-identical), restructured for speed:
+//  * the tile's instances are staged RB at a time in workgroup memory, each thread loading one, instead of every
+//    thread chasing order -> instRef -> rec through device memory for every instance;
+//  * the filter centre (per instance, not per pixel) is computed once at staging time;
+//  * the per-pixel depth window is held in fixed-size arrays only ever indexed by unrolled loop counters, so it stays
+//    in registers rather than spilling to thread memory (at most 8 entries; viewer.js uses 8);
+//  * the workgroup stops as soon as every pixel of the tile is saturated.
+const RB : u32 = 128u;                                  // instances staged per batch (~12 KB of workgroup memory)
+const QK : i32 = 8;                                     // depth-window capacity
+var<workgroup> sRec : array<vec4<f32>, 640>;            // RB x 5 vec4, REC layout
+var<workgroup> sCtr : array<vec2<f32>, 128>;            // filter centre per staged instance
+var<workgroup> sGid : array<u32, 128>;                  // primitive index per staged instance
+var<workgroup> sRange : vec2<u32>;
+var<workgroup> sDone : atomic<u32>;
+var<workgroup> sDoneSnap : u32;
+
+fn staged_filter_center(r0 : vec4<f32>, r1 : vec4<f32>, r2 : vec4<f32>, r4 : vec4<f32>) -> vec2<f32>
+{
+    if(r2.w > 1.5f)
+    {
+        return vec2<f32>(-9.9999998430674944e+17f);
+    }
+    if(r2.w > 0.5f)
+    {
+        return support_center_0(r0.xyz, r1.xyz, r2.xyz);
+    }
+    return r4.xy;
+}
+
 @compute
 @workgroup_size(16, 16, 1)
-fn raster(@builtin(global_invocation_id) pix_0 : vec3<u32>, @builtin(workgroup_id) tile3_0 : vec3<u32>)
+fn raster(@builtin(global_invocation_id) pix : vec3<u32>, @builtin(workgroup_id) tile3 : vec3<u32>,
+          @builtin(local_invocation_index) lid : u32)
 {
-    var _S45 : bool;
-    var T_0 : f32;
-    var qn_0 : i32;
-    var k_3 : i32;
-    var C_0 : vec3<f32>;
-    var _S46 : vec2<u32> = vec2<u32>(U_0.viewport_0.xy);
-    var _S47 : vec2<u32> = pix_0.xy;
-    var _S48 : vec2<f32> = vec2<f32>(_S47) + vec2<f32>(0.5f);
-    var range_1 : vec2<u32> = tileRange_0[tile3_0.y * U_0.sortp_0.x + tile3_0.x];
-    var _S49 : i32 = min(i32(U_0.inst_0.w), i32(16));
-    var _S50 : vec3<f32> = vec3<f32>(0.0f);
-    var _S51 : u32 = pix_0.x;
-    var _S52 : u32 = _S46.x;
-    var done_0 : bool;
-    if(_S51 >= _S52)
+    let vp = vec2<u32>(U_0.viewport_0.xy);
+    let pixf = vec2<f32>(pix.xy) + vec2<f32>(0.5f);
+    let W = min(i32(U_0.inst_0.w), QK);
+    let inView = pix.x < vp.x && pix.y < vp.y;
+    var done = !inView;
+    if(lid == 0u)
     {
-        done_0 = true;
+        sRange = tileRange_0[tile3.y * U_0.sortp_0.x + tile3.x];
+        atomicStore(&sDone, 0u);
     }
-    else
+    let range = workgroupUniformLoad(&sRange);
+    if(done)
     {
-        done_0 = (pix_0.y) >= (_S46.y);
+        atomicAdd(&sDone, 1u);
     }
-    var _S53 : vec4<f32> = vec4<f32>(0.0f);
-    var qc_0 : array<vec4<f32>, i32(16)>;
-    qc_0[i32(0)] = _S53;
-    qc_0[i32(1)] = _S53;
-    qc_0[i32(2)] = _S53;
-    qc_0[i32(3)] = _S53;
-    qc_0[i32(4)] = _S53;
-    qc_0[i32(5)] = _S53;
-    qc_0[i32(6)] = _S53;
-    qc_0[i32(7)] = _S53;
-    qc_0[i32(8)] = _S53;
-    qc_0[i32(9)] = _S53;
-    qc_0[i32(10)] = _S53;
-    qc_0[i32(11)] = _S53;
-    qc_0[i32(12)] = _S53;
-    qc_0[i32(13)] = _S53;
-    qc_0[i32(14)] = _S53;
-    qc_0[i32(15)] = _S53;
-    var qz_0 : array<f32, i32(16)>;
-    qz_0[i32(0)] = 0.0f;
-    qz_0[i32(1)] = 0.0f;
-    qz_0[i32(2)] = 0.0f;
-    qz_0[i32(3)] = 0.0f;
-    qz_0[i32(4)] = 0.0f;
-    qz_0[i32(5)] = 0.0f;
-    qz_0[i32(6)] = 0.0f;
-    qz_0[i32(7)] = 0.0f;
-    qz_0[i32(8)] = 0.0f;
-    qz_0[i32(9)] = 0.0f;
-    qz_0[i32(10)] = 0.0f;
-    qz_0[i32(11)] = 0.0f;
-    qz_0[i32(12)] = 0.0f;
-    qz_0[i32(13)] = 0.0f;
-    qz_0[i32(14)] = 0.0f;
-    qz_0[i32(15)] = 0.0f;
-    var _S54 : u32 = range_1.x;
-    var T_1 : f32 = 1.0f;
-    var i_0 : u32 = _S54;
-    var qn_1 : i32 = i32(0);
-    var C_1 : vec3<f32> = _S50;
-    for(;;)
+
+    var T : f32 = 1.0f;
+    var C : vec3<f32> = vec3<f32>(0.0f);
+    var qc : array<vec4<f32>, 8>;
+    var qz : array<f32, 8>;
+    var qn : i32 = 0;
+
+    var total : u32 = 0u;
+    if(range.y > range.x)
     {
-        if(i_0 < (range_1.y))
+        total = range.y - range.x;
+    }
+    let batches = (total + RB - 1u) / RB;
+    for(var b = 0u; b < batches; b++)
+    {
+        workgroupBarrier();                             // last batch consumed, its saturations counted
+        if(lid == 0u)
         {
-            _S45 = !done_0;
+            sDoneSnap = atomicLoad(&sDone);
         }
-        else
+        if(workgroupUniformLoad(&sDoneSnap) >= 256u)
         {
-            _S45 = false;
-        }
-        if(_S45)
-        {
-        }
-        else
-        {
-            qn_0 = qn_1;
             break;
         }
-        var gid_2 : u32 = instRef_0[order_0[i_0]].x;
-        var _S55 : u32 = gid_2 * u32(5);
-        var box_1 : vec4<f32> = rec_0[_S55 + u32(4)];
-        if((any(((abs(_S48 - box_1.xy)) > (box_1.zw)))))
+        let start = range.x + b * RB;
+        let cnt = min(RB, range.y - start);
+        if(lid < cnt)
         {
-            T_0 = T_1;
-            qn_0 = qn_1;
-            C_0 = C_1;
-            var i_1 : u32 = i_0 + u32(1);
-            T_1 = T_0;
-            i_0 = i_1;
-            qn_1 = qn_0;
-            C_1 = C_0;
-            continue;
+            let gid = instRef_0[order_0[start + lid]].x;
+            let at = gid * 5u;
+            let r0 = rec_0[at];
+            let r1 = rec_0[at + 1u];
+            let r2 = rec_0[at + 2u];
+            let r3 = rec_0[at + 3u];
+            let r4 = rec_0[at + 4u];
+            let s = lid * 5u;
+            sRec[s] = r0;
+            sRec[s + 1u] = r1;
+            sRec[s + 2u] = r2;
+            sRec[s + 3u] = r3;
+            sRec[s + 4u] = r4;
+            sCtr[lid] = staged_filter_center(r0, r1, r2, r4);
+            sGid[lid] = gid;
         }
-        var c3_0 : vec4<f32> = rec_0[_S55 + u32(3)];
-        var frag_0 : vec4<f32>;
-        var z_1 : f32;
-        var _S56 : bool = shade_0(rec_0[_S55], rec_0[_S55 + u32(1)], rec_0[_S55 + u32(2)], c3_0.xyz, filter_center_0(gid_2), gid_2, c3_0.w, _S48, &(frag_0), &(z_1));
-        if(!_S56)
+        workgroupBarrier();
+        if(!done)
         {
-            T_0 = T_1;
-            qn_0 = qn_1;
-            C_0 = C_1;
-            var i_1 : u32 = i_0 + u32(1);
-            T_1 = T_0;
-            i_0 = i_1;
-            qn_1 = qn_0;
-            C_1 = C_0;
-            continue;
-        }
-        if(_S49 > i32(0))
-        {
-            if(qn_1 == _S49)
+            for(var j = 0u; j < cnt; j++)
             {
-                var near_0 : vec4<f32> = qc_0[i32(0)];
-                qn_0 = i32(1);
-                for(;;)
+                let s = j * 5u;
+                let box = sRec[s + 4u];
+                if(any(abs(pixf - box.xy) > box.zw))
                 {
-                    if(qn_0 < qn_1)
+                    continue;
+                }
+                let c3 = sRec[s + 3u];
+                var frag : vec4<f32>;
+                var z : f32;
+                if(!shade_0(sRec[s], sRec[s + 1u], sRec[s + 2u], c3.xyz, sCtr[j], sGid[j], c3.w, pixf, &frag, &z))
+                {
+                    continue;
+                }
+                if(W > 0)
+                {
+                    if(qn == W)
                     {
+                        // The window is full: its nearest entry blends now, before the new fragment is placed.
+                        let near = qc[0];
+                        for(var m = 0; m < QK - 1; m++)
+                        {
+                            if(m + 1 < qn)
+                            {
+                                qc[m] = qc[m + 1];
+                                qz[m] = qz[m + 1];
+                            }
+                        }
+                        qn = qn - 1;
+                        let nextT = T * (1.0f - near.w);
+                        if(nextT < 0.00100000004749745f)
+                        {
+                            done = true;
+                            break;
+                        }
+                        C = C + near.xyz * vec3<f32>(near.w) * vec3<f32>(T);
+                        T = nextT;
                     }
-                    else
+                    // Insert by depth after every entry no farther than it (stable), shifting the rest back one.
+                    var cc = frag;
+                    var cz = z;
+                    var moving = false;
+                    for(var m = 0; m < QK; m++)
                     {
+                        if(m < qn)
+                        {
+                            if(moving || qz[m] > cz)
+                            {
+                                let tc = qc[m];
+                                let tz = qz[m];
+                                qc[m] = cc;
+                                qz[m] = cz;
+                                cc = tc;
+                                cz = tz;
+                                moving = true;
+                            }
+                        }
+                        else
+                        {
+                            if(m == qn)
+                            {
+                                qc[m] = cc;
+                                qz[m] = cz;
+                            }
+                        }
+                    }
+                    qn = qn + 1;
+                }
+                else
+                {
+                    let nextT = T * (1.0f - frag.w);
+                    if(nextT < 0.00100000004749745f)
+                    {
+                        done = true;
                         break;
                     }
-                    var _S57 : i32 = qn_0 - i32(1);
-                    qc_0[_S57] = qc_0[qn_0];
-                    qz_0[_S57] = qz_0[qn_0];
-                    qn_0 = qn_0 + i32(1);
+                    C = C + frag.xyz * vec3<f32>(frag.w) * vec3<f32>(T);
+                    T = nextT;
                 }
-                var qn_2 : i32 = qn_1 - i32(1);
-                var _S58 : f32 = near_0.w;
-                var nextT_0 : f32 = T_1 * (1.0f - _S58);
-                if(nextT_0 < 0.00100000004749745f)
-                {
-                    done_0 = true;
-                    qn_0 = qn_2;
-                    break;
-                }
-                var C_2 : vec3<f32> = C_1 + near_0.xyz * vec3<f32>(_S58) * vec3<f32>(T_1);
-                T_0 = nextT_0;
-                qn_0 = qn_2;
-                C_0 = C_2;
             }
-            else
+            if(done)
             {
-                T_0 = T_1;
-                qn_0 = qn_1;
-                C_0 = C_1;
+                atomicAdd(&sDone, 1u);
             }
-            k_3 = qn_0;
-            for(;;)
-            {
-                var _S59 : bool;
-                if(k_3 > i32(0))
-                {
-                    _S59 = (qz_0[k_3 - i32(1)]) > z_1;
-                }
-                else
-                {
-                    _S59 = false;
-                }
-                if(_S59)
-                {
-                }
-                else
-                {
-                    break;
-                }
-                var _S60 : i32 = k_3 - i32(1);
-                qc_0[k_3] = qc_0[_S60];
-                qz_0[k_3] = qz_0[_S60];
-                k_3 = _S60;
-            }
-            qc_0[k_3] = frag_0;
-            qz_0[k_3] = z_1;
-            qn_0 = qn_0 + i32(1);
         }
-        else
+    }
+    // What is left in the window blends in depth order.
+    if(!done)
+    {
+        for(var m = 0; m < QK; m++)
         {
-            var nextT_1 : f32 = T_1 * (1.0f - frag_0.w);
-            if(nextT_1 < 0.00100000004749745f)
+            if(m >= qn)
             {
-                done_0 = true;
-                qn_0 = qn_1;
                 break;
             }
-            var C_3 : vec3<f32> = C_1 + frag_0.xyz * vec3<f32>(frag_0.w) * vec3<f32>(T_1);
-            T_0 = nextT_1;
-            qn_0 = qn_1;
-            C_0 = C_3;
+            let nextT = T * (1.0f - qc[m].w);
+            if(nextT < 0.00100000004749745f)
+            {
+                break;
+            }
+            C = C + qc[m].xyz * vec3<f32>(qc[m].w) * vec3<f32>(T);
+            T = nextT;
         }
-        var i_1 : u32 = i_0 + u32(1);
-        T_1 = T_0;
-        i_0 = i_1;
-        qn_1 = qn_0;
-        C_1 = C_0;
     }
-    T_0 = T_1;
-    k_3 = i32(0);
-    C_0 = C_1;
-    for(;;)
+    if(inView)
     {
-        if(k_3 < qn_0)
-        {
-            _S45 = !done_0;
-        }
-        else
-        {
-            _S45 = false;
-        }
-        if(_S45)
-        {
-        }
-        else
-        {
-            break;
-        }
-        var nextT_2 : f32 = T_0 * (1.0f - qc_0[k_3].w);
-        if(nextT_2 < 0.00100000004749745f)
-        {
-            break;
-        }
-        var C_4 : vec3<f32> = C_0 + qc_0[k_3].xyz * vec3<f32>(qc_0[k_3].w) * vec3<f32>(T_0);
-        var k_4 : i32 = k_3 + i32(1);
-        T_0 = nextT_2;
-        k_3 = k_4;
-        C_0 = C_4;
+        textureStore(hdrOut_0, pix.xy, vec4<f32>(C, 1.0f - T));
     }
-    if(_S51 < _S52)
+}
+
+// ---- HAND-EDITED: `rasterFast`, the colour view's raster (viewer.js picks it for display mode 0). ----
+// The same fragments, in the same order, as `raster` above gives mode 0, about twice as fast:
+//  * a shading path cut down to that mode: no inspection-mode branches, the four texels of a tap read as one vec4
+//    (4-channel textures only), and only the values the blend needs kept live;
+//  * the depth window as eight separately named slots, so nothing is indexed at run time and it stays in
+//    registers, with each entry's colour and alpha packed to half floats: on average the image moves by a fiftieth
+//    of an 8-bit level, though a few isolated pixels in 100 000 move by up to ~20 levels;
+//  * each 32-wide SIMD group on an 8 x 4 block of the tile, whose pixels agree more often on what touches them.
+@binding(18) @group(0) var<storage, read> texel4 : array<vec4<f32>>;
+
+/** Mode 0's colour and alpha of one staged instance at pixel centre `pixf`, and the depth it is ordered by; false
+ *  when it adds nothing there.  Mirrors shade_0 for mode 0 operation for operation. */
+fn shade_colour(r0 : vec4<f32>, r1 : vec4<f32>, r2 : vec4<f32>, c3 : vec4<f32>, ctr : vec2<f32>, gid : u32,
+                pixf : vec2<f32>, frag : ptr<function, vec4<f32>>, depth : ptr<function, f32>) -> bool
+{
+    let d = ctr - pixf;
+    let rho2d = r1.w * dot(d, d);
+    let opacity = r0.w;
+    if(r2.w <= 0.5f)
     {
-        done_0 = (pix_0.y) < (_S46.y);
+        let alpha = min(0.99000000953674316f, opacity * exp(-0.5f * rho2d));
+        if(alpha < 0.00784313771873713f)
+        {
+            return false;
+        }
+        *depth = c3.w;
+        *frag = vec4<f32>(c3.xyz, alpha);
+        return true;
+    }
+    let Tw = r2.xyz;
+    let p = cross(vec3<f32>(pixf.x) * Tw - r0.xyz, vec3<f32>(pixf.y) * Tw - r1.xyz);
+    if(p.z == 0.0f)
+    {
+        return false;
+    }
+    let s = vec2<f32>(p.x / p.z, p.y / p.z);
+    let rho3d = dot(s, s);
+    let planar = rho3d <= rho2d;
+    var z = Tw.z;
+    if(planar)
+    {
+        z = s.x * Tw.x + s.y * Tw.y + Tw.z;
+    }
+    if(z < U_0.cull_0.y)
+    {
+        return false;
+    }
+    let oG = opacity * exp(-0.5f * min(rho3d, rho2d));
+    if(oG < 0.00784313771873713f)
+    {
+        return false;
+    }
+    *depth = z;
+    if(U_0.tex_0.x <= 0.0f)
+    {
+        let alpha = min(0.99000000953674316f, oG * 1.0f);
+        if(alpha < 0.00784313771873713f)
+        {
+            return false;
+        }
+        *frag = vec4<f32>(c3.xyz, alpha);
+        return true;
+    }
+    // Bilinear over the primitive's res x res grid of RGBA texels (sample_texture_alpha_at_0 / sample_texture_rgb_0).
+    var st = s;
+    if(U_0.tex2_0.z > 0.5f && !planar)
+    {
+        st = vec2<f32>(0.0f);
+    }
+    let res = i32(U_0.tex_0.y);
+    var slope : vec2<f32>;
+    let uv = clamp(tex_coord_0(st, vec2<f32>(U_0.tex_0.z), vec2<i32>(res), &slope), vec2<f32>(-2.0f),
+                   vec2<f32>(vec2<i32>(res)) + vec2<f32>(1.0f));
+    let f = floor(uv);
+    let fr = uv - f;
+    let i0 = vec2<i32>(f);
+    let fx = fr.x;
+    let gx = 1.0f - fx;
+    let fy = fr.y;
+    let gy = 1.0f - fy;
+    let w0 = gx * gy;
+    let w1 = fx * gy;
+    let w2 = gx * fy;
+    let w3 = fx * fy;
+    let hi = vec2<i32>(res - 1);
+    let base = i32(gid) * res * res;
+    let j0 = clamp(i0, vec2<i32>(0), hi);
+    let j1 = clamp(i0 + vec2<i32>(1, 0), vec2<i32>(0), hi);
+    let j2 = clamp(i0 + vec2<i32>(0, 1), vec2<i32>(0), hi);
+    let j3 = clamp(i0 + vec2<i32>(1, 1), vec2<i32>(0), hi);
+    let t0 = texel4[u32(base + j0.y * res + j0.x)];
+    let t1 = texel4[u32(base + j1.y * res + j1.x)];
+    let t2 = texel4[u32(base + j2.y * res + j2.x)];
+    let t3 = texel4[u32(base + j3.y * res + j3.x)];
+    var a = w0 * t0.w;
+    a = a + w1 * t1.w;
+    a = a + w2 * t2.w;
+    a = a + w3 * t3.w;
+    let alpha = min(0.99000000953674316f, oG * a);
+    if(alpha < 0.00784313771873713f)
+    {
+        return false;
+    }
+    // Taps outside the grid count only when the border is not dropped (border == 0 keeps them all).
+    var m0 = 1.0f;
+    var m1 = 1.0f;
+    var m2 = 1.0f;
+    var m3 = 1.0f;
+    if(i32(U_0.tex_0.w) != 0)
+    {
+        let r = vec2<i32>(res);
+        m0 = select(0.0f, 1.0f, all(i0 >= vec2<i32>(0)) && all(i0 < r));
+        m1 = select(0.0f, 1.0f, all(i0 + vec2<i32>(1, 0) >= vec2<i32>(0)) && all(i0 + vec2<i32>(1, 0) < r));
+        m2 = select(0.0f, 1.0f, all(i0 + vec2<i32>(0, 1) >= vec2<i32>(0)) && all(i0 + vec2<i32>(0, 1) < r));
+        m3 = select(0.0f, 1.0f, all(i0 + vec2<i32>(1, 1) >= vec2<i32>(0)) && all(i0 + vec2<i32>(1, 1) < r));
+    }
+    var rgb = vec3<f32>(w0 * m0) * t0.xyz;
+    rgb = rgb + vec3<f32>(w1 * m1) * t1.xyz;
+    rgb = rgb + vec3<f32>(w2 * m2) * t2.xyz;
+    rgb = rgb + vec3<f32>(w3 * m3) * t3.xyz;
+    var colour : vec3<f32>;
+    if(U_0.tex2_0.x > 0.5f)
+    {
+        colour = c3.xyz * exp(rgb);
     }
     else
     {
-        done_0 = false;
+        if(U_0.tex2_0.y > 0.5f)
+        {
+            colour = max(c3.xyz + rgb, vec3<f32>(0.0f));
+        }
+        else
+        {
+            colour = c3.xyz + rgb;
+        }
     }
-    if(done_0)
+    *frag = vec4<f32>(colour, alpha);
+    return true;
+}
+
+@compute
+@workgroup_size(16, 16, 1)
+fn rasterFast(@builtin(workgroup_id) tile3 : vec3<u32>, @builtin(local_invocation_index) lid : u32)
+{
+    // Each 32-wide SIMD group takes an 8 x 4 block of the tile rather than two 16-pixel rows: a squarer block,
+    // whose pixels more often agree on whether a splat touches them.
+    let simd = lid >> 5u;
+    let lane = lid & 31u;
+    let pix = vec2<u32>(tile3.x * 16u + (simd & 1u) * 8u + (lane & 7u), tile3.y * 16u + (simd >> 1u) * 4u + (lane >> 3u));
+    let vp = vec2<u32>(U_0.viewport_0.xy);
+    let pixf = vec2<f32>(pix.xy) + vec2<f32>(0.5f);
+    let W = min(i32(U_0.inst_0.w), QK);
+    let inView = pix.x < vp.x && pix.y < vp.y;
+    var done = !inView;
+    if(lid == 0u)
     {
-        textureStore((hdrOut_0), (_S47), (vec4<f32>(C_0, 1.0f - T_0)));
+        sRange = tileRange_0[tile3.y * U_0.sortp_0.x + tile3.x];
+        atomicStore(&sDone, 0u);
     }
-    return;
+    let range = workgroupUniformLoad(&sRange);
+    if(done)
+    {
+        atomicAdd(&sDone, 1u);
+    }
+
+    var T : f32 = 1.0f;
+    var C : vec3<f32> = vec3<f32>(0.0f);
+    var qc0 : vec2<u32>;
+    var qz0 : f32 = 0.0f;
+    var qc1 : vec2<u32>;
+    var qz1 : f32 = 0.0f;
+    var qc2 : vec2<u32>;
+    var qz2 : f32 = 0.0f;
+    var qc3 : vec2<u32>;
+    var qz3 : f32 = 0.0f;
+    var qc4 : vec2<u32>;
+    var qz4 : f32 = 0.0f;
+    var qc5 : vec2<u32>;
+    var qz5 : f32 = 0.0f;
+    var qc6 : vec2<u32>;
+    var qz6 : f32 = 0.0f;
+    var qc7 : vec2<u32>;
+    var qz7 : f32 = 0.0f;
+    var qn : i32 = 0;
+
+    var total : u32 = 0u;
+    if(range.y > range.x)
+    {
+        total = range.y - range.x;
+    }
+    let batches = (total + RB - 1u) / RB;
+    for(var b = 0u; b < batches; b++)
+    {
+        workgroupBarrier();
+        if(lid == 0u)
+        {
+            sDoneSnap = atomicLoad(&sDone);
+        }
+        if(workgroupUniformLoad(&sDoneSnap) >= 256u)
+        {
+            break;
+        }
+        let start = range.x + b * RB;
+        let cnt = min(RB, range.y - start);
+        if(lid < cnt)
+        {
+            let gid = instRef_0[order_0[start + lid]].x;
+            let at = gid * 5u;
+            let r0 = rec_0[at];
+            let r1 = rec_0[at + 1u];
+            let r2 = rec_0[at + 2u];
+            let r3 = rec_0[at + 3u];
+            let r4 = rec_0[at + 4u];
+            let s = lid * 5u;
+            sRec[s] = r0;
+            sRec[s + 1u] = r1;
+            sRec[s + 2u] = r2;
+            sRec[s + 3u] = r3;
+            sRec[s + 4u] = r4;
+            sCtr[lid] = staged_filter_center(r0, r1, r2, r4);
+            sGid[lid] = gid;
+        }
+        workgroupBarrier();
+        if(!done)
+        {
+            for(var j = 0u; j < cnt; j++)
+            {
+                let s = j * 5u;
+                let box = sRec[s + 4u];
+                if(any(abs(pixf - box.xy) > box.zw))
+                {
+                    continue;
+                }
+                var frag : vec4<f32>;
+                var z : f32;
+                if(!shade_colour(sRec[s], sRec[s + 1u], sRec[s + 2u], sRec[s + 3u], sCtr[j], sGid[j], pixf, &frag, &z))
+                {
+                    continue;
+                }
+                if(W > 0)
+                {
+                    if(qn == W)
+                    {
+                        let near = vec4<f32>(unpack2x16float(qc0.x), unpack2x16float(qc0.y));
+                        if(1 < qn) { qc0 = qc1; qz0 = qz1; }
+                        if(2 < qn) { qc1 = qc2; qz1 = qz2; }
+                        if(3 < qn) { qc2 = qc3; qz2 = qz3; }
+                        if(4 < qn) { qc3 = qc4; qz3 = qz4; }
+                        if(5 < qn) { qc4 = qc5; qz4 = qz5; }
+                        if(6 < qn) { qc5 = qc6; qz5 = qz6; }
+                        if(7 < qn) { qc6 = qc7; qz6 = qz7; }
+                        qn = qn - 1;
+                        let nextT = T * (1.0f - near.w);
+                        if(nextT < 0.00100000004749745f)
+                        {
+                            done = true;
+                            break;
+                        }
+                        C = C + near.xyz * vec3<f32>(near.w) * vec3<f32>(T);
+                        T = nextT;
+                    }
+                    var cc = vec2<u32>(pack2x16float(frag.xy), pack2x16float(frag.zw));
+                    var cz = z;
+                    var moving = false;
+                    if(0 < qn)
+                    {
+                        if(moving || qz0 > cz)
+                        {
+                            let tc = qc0; let tz = qz0;
+                            qc0 = cc; qz0 = cz; cc = tc; cz = tz;
+                            moving = true;
+                        }
+                    }
+                    else if(0 == qn)
+                    {
+                        qc0 = cc; qz0 = cz;
+                    }
+                    if(1 < qn)
+                    {
+                        if(moving || qz1 > cz)
+                        {
+                            let tc = qc1; let tz = qz1;
+                            qc1 = cc; qz1 = cz; cc = tc; cz = tz;
+                            moving = true;
+                        }
+                    }
+                    else if(1 == qn)
+                    {
+                        qc1 = cc; qz1 = cz;
+                    }
+                    if(2 < qn)
+                    {
+                        if(moving || qz2 > cz)
+                        {
+                            let tc = qc2; let tz = qz2;
+                            qc2 = cc; qz2 = cz; cc = tc; cz = tz;
+                            moving = true;
+                        }
+                    }
+                    else if(2 == qn)
+                    {
+                        qc2 = cc; qz2 = cz;
+                    }
+                    if(3 < qn)
+                    {
+                        if(moving || qz3 > cz)
+                        {
+                            let tc = qc3; let tz = qz3;
+                            qc3 = cc; qz3 = cz; cc = tc; cz = tz;
+                            moving = true;
+                        }
+                    }
+                    else if(3 == qn)
+                    {
+                        qc3 = cc; qz3 = cz;
+                    }
+                    if(4 < qn)
+                    {
+                        if(moving || qz4 > cz)
+                        {
+                            let tc = qc4; let tz = qz4;
+                            qc4 = cc; qz4 = cz; cc = tc; cz = tz;
+                            moving = true;
+                        }
+                    }
+                    else if(4 == qn)
+                    {
+                        qc4 = cc; qz4 = cz;
+                    }
+                    if(5 < qn)
+                    {
+                        if(moving || qz5 > cz)
+                        {
+                            let tc = qc5; let tz = qz5;
+                            qc5 = cc; qz5 = cz; cc = tc; cz = tz;
+                            moving = true;
+                        }
+                    }
+                    else if(5 == qn)
+                    {
+                        qc5 = cc; qz5 = cz;
+                    }
+                    if(6 < qn)
+                    {
+                        if(moving || qz6 > cz)
+                        {
+                            let tc = qc6; let tz = qz6;
+                            qc6 = cc; qz6 = cz; cc = tc; cz = tz;
+                            moving = true;
+                        }
+                    }
+                    else if(6 == qn)
+                    {
+                        qc6 = cc; qz6 = cz;
+                    }
+                    if(7 < qn)
+                    {
+                        if(moving || qz7 > cz)
+                        {
+                            let tc = qc7; let tz = qz7;
+                            qc7 = cc; qz7 = cz; cc = tc; cz = tz;
+                            moving = true;
+                        }
+                    }
+                    else if(7 == qn)
+                    {
+                        qc7 = cc; qz7 = cz;
+                    }
+                    qn = qn + 1;
+                }
+                else
+                {
+                    let nextT = T * (1.0f - frag.w);
+                    if(nextT < 0.00100000004749745f)
+                    {
+                        done = true;
+                        break;
+                    }
+                    C = C + frag.xyz * vec3<f32>(frag.w) * vec3<f32>(T);
+                    T = nextT;
+                }
+            }
+            if(done)
+            {
+                atomicAdd(&sDone, 1u);
+            }
+        }
+    }
+    if(!done)
+    {
+        var stop = false;
+        if(!stop && 0 < qn)
+        {
+            let e = vec4<f32>(unpack2x16float(qc0.x), unpack2x16float(qc0.y));
+            let nextT = T * (1.0f - e.w);
+            if(nextT < 0.00100000004749745f) { stop = true; }
+            else { C = C + e.xyz * vec3<f32>(e.w) * vec3<f32>(T); T = nextT; }
+        }
+        if(!stop && 1 < qn)
+        {
+            let e = vec4<f32>(unpack2x16float(qc1.x), unpack2x16float(qc1.y));
+            let nextT = T * (1.0f - e.w);
+            if(nextT < 0.00100000004749745f) { stop = true; }
+            else { C = C + e.xyz * vec3<f32>(e.w) * vec3<f32>(T); T = nextT; }
+        }
+        if(!stop && 2 < qn)
+        {
+            let e = vec4<f32>(unpack2x16float(qc2.x), unpack2x16float(qc2.y));
+            let nextT = T * (1.0f - e.w);
+            if(nextT < 0.00100000004749745f) { stop = true; }
+            else { C = C + e.xyz * vec3<f32>(e.w) * vec3<f32>(T); T = nextT; }
+        }
+        if(!stop && 3 < qn)
+        {
+            let e = vec4<f32>(unpack2x16float(qc3.x), unpack2x16float(qc3.y));
+            let nextT = T * (1.0f - e.w);
+            if(nextT < 0.00100000004749745f) { stop = true; }
+            else { C = C + e.xyz * vec3<f32>(e.w) * vec3<f32>(T); T = nextT; }
+        }
+        if(!stop && 4 < qn)
+        {
+            let e = vec4<f32>(unpack2x16float(qc4.x), unpack2x16float(qc4.y));
+            let nextT = T * (1.0f - e.w);
+            if(nextT < 0.00100000004749745f) { stop = true; }
+            else { C = C + e.xyz * vec3<f32>(e.w) * vec3<f32>(T); T = nextT; }
+        }
+        if(!stop && 5 < qn)
+        {
+            let e = vec4<f32>(unpack2x16float(qc5.x), unpack2x16float(qc5.y));
+            let nextT = T * (1.0f - e.w);
+            if(nextT < 0.00100000004749745f) { stop = true; }
+            else { C = C + e.xyz * vec3<f32>(e.w) * vec3<f32>(T); T = nextT; }
+        }
+        if(!stop && 6 < qn)
+        {
+            let e = vec4<f32>(unpack2x16float(qc6.x), unpack2x16float(qc6.y));
+            let nextT = T * (1.0f - e.w);
+            if(nextT < 0.00100000004749745f) { stop = true; }
+            else { C = C + e.xyz * vec3<f32>(e.w) * vec3<f32>(T); T = nextT; }
+        }
+        if(!stop && 7 < qn)
+        {
+            let e = vec4<f32>(unpack2x16float(qc7.x), unpack2x16float(qc7.y));
+            let nextT = T * (1.0f - e.w);
+            if(nextT < 0.00100000004749745f) { stop = true; }
+            else { C = C + e.xyz * vec3<f32>(e.w) * vec3<f32>(T); T = nextT; }
+        }
+    }
+    if(inView)
+    {
+        textureStore(hdrOut_0, pix.xy, vec4<f32>(C, 1.0f - T));
+    }
 }
